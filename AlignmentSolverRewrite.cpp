@@ -417,7 +417,8 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
 
         // If the macro has no P1 inputs in the search window, seed the
         // search with a newly generated click instead of aborting.
-        bool addClick = candidate.actions.empty();
+        bool addClick = candidate.actions.empty() &&
+                        candidate.addedClicks < m_config.maxClicks;
         if (!addClick) {
             std::uniform_int_distribution<int> mutationPick(0, 3);
             addClick = mutationPick(m_rng) == 0 &&
