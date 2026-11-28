@@ -84,6 +84,7 @@ struct SolverStatus {
     uint64_t mutationsAttempted = 0;
     uint64_t mutationsAccepted = 0;
     uint64_t scoreImprovements = 0;
+    int stagnantGenerations = 0;
     double bestScore = 1e18;
     double generationBestScore = 1e18;
     double bestX = 0.0;
@@ -139,6 +140,11 @@ private:
     struct Node {
         double score = 1e18;
         int addedClicks = 0;
+        bool stateValid = false;
+        double x = 0.0;
+        double y = 0.0;
+        double rotation = 0.0;
+        double yVelocity = 0.0;
         std::vector<TimedAction> actions;
     };
 
@@ -153,6 +159,7 @@ private:
     bool project(PlayLayer* playLayer, double& score);
     void finish(PlayLayer* playLayer, bool solved, std::string message);
     void expand(PlayLayer* playLayer, Node const& node);
+    bool validCandidate(Node const& candidate) const;
     std::string candidateKey(Node const& candidate) const;
     void buildPlayback();
 
@@ -174,6 +181,7 @@ private:
     std::mt19937 m_rng{std::random_device{}()};
     size_t m_beamIndex = 0;
     int m_nextGeneratedPair = 1;
+    int m_stagnantGenerations = 0;
 
     int m_frame = 0;
     int m_simulationFrame = 0;

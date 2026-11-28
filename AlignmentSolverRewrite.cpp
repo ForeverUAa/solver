@@ -348,6 +348,8 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
 
     m_beamIndex = 0;
     m_nextGeneratedPair = 1;
+    m_stagnantGenerations = 0;
+    m_status.stagnantGenerations = 0;
     m_frame = 0;
     m_status.bestScore = 1e18;
     m_status.generationBestScore = 1e18;
@@ -384,14 +386,92 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
 
 std::string AlignmentSolver::candidateKey(Node const& candidate) const {
     std::string key;
-    key.reserve(candidate.actions.size() * (sizeof(int) + 1));
+    key.reserve(sizeof(candidate.addedClicks) +
+                candidate.actions.size() * (sizeof(int) * 2 + 2));
 
+    key.append(reinterpret_cast<char const*>(&candidate.addedClicks),
+               sizeof(candidate.addedClicks));
+
+    // Pair IDs are allocation details. Canonicalize them by first appearance
+    // while preserving which generated press/release events belong together.
+    std::unordered_map<int, int> canonicalPairs;
+    canonicalPairs.reserve(candidate.actions.size());
+
+    int nextPair = 1;
     for (TimedAction const& action : candidate.actions) {
         key.append(reinterpret_cast<char const*>(&action.frame), sizeof(action.frame));
         key.push_back(static_cast<char>(action.type));
+        key.push_back(action.generated ? '\x01' : '\x00');
+
+        int pair = 0;
+        if (action.generatedPair > 0) {
+            auto [it, inserted] = canonicalPairs.emplace(
+                action.generatedPair, nextPair
+            );
+            if (inserted)
+                ++nextPair;
+            pair = it->second;
+        }
+
+        key.append(reinterpret_cast<char const*>(&pair), sizeof(pair));
     }
 
     return key;
+}
+
+bool AlignmentSolver::validCandidate(Node const& candidate) const {
+    bool held = m_start.held();
+
+    std::unordered_map<int, int> pairPress;
+    std::unordered_map<int, int> pairRelease;
+    std::unordered_map<int, int> pairCount;
+
+    for (TimedAction const& action : candidate.actions) {
+        if (action.frame < m_config.windowStart ||
+            action.frame > m_config.windowEnd)
+            return false;
+
+        if (action.type == ActionType::Press) {
+            if (held)
+                return false;
+            held = true;
+        }
+        else if (action.type == ActionType::Release) {
+            if (!held)
+                return false;
+            held = false;
+        }
+        else {
+            return false;
+        }
+
+        if (action.generated) {
+            if (action.generatedPair <= 0)
+                return false;
+
+            ++pairCount[action.generatedPair];
+            if (action.type == ActionType::Press)
+                pairPress[action.generatedPair] = action.frame;
+            else
+                pairRelease[action.generatedPair] = action.frame;
+        }
+        else if (action.generatedPair != 0) {
+            return false;
+        }
+    }
+
+    for (auto const& [pair, count] : pairCount) {
+        auto press = pairPress.find(pair);
+        auto release = pairRelease.find(pair);
+
+        if (count != 2 ||
+            press == pairPress.end() ||
+            release == pairRelease.end() ||
+            press->second >= release->second)
+            return false;
+    }
+
+    return true;
 }
 
 void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
@@ -409,14 +489,16 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
     // Collect generated pairs once. Their shared ID lets us refine both
     // edges together without breaking the press/release relationship.
     std::vector<int> generatedPairs;
+    std::unordered_set<int> seenPairs;
+    generatedPairs.reserve(node.actions.size() / 2);
+    seenPairs.reserve(node.actions.size());
+
     for (TimedAction const& action : node.actions) {
         if (!action.generated || action.generatedPair <= 0)
             continue;
 
-        if (std::find(generatedPairs.begin(), generatedPairs.end(),
-                      action.generatedPair) == generatedPairs.end()) {
+        if (seenPairs.insert(action.generatedPair).second)
             generatedPairs.push_back(action.generatedPair);
-        }
     }
 
     for (int attempt = 0; attempt < candidatesPerParent; ++attempt) {
@@ -429,6 +511,16 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
         bool changed = false;
         int operation = operationPick(m_rng);
 
+        // Sweep the immediate +/-1-frame neighborhood of the first few
+        // actions before falling back to stochastic mutations.
+        size_t coordinateAttempts = std::min<size_t>(
+            8, node.actions.size() * 2
+        );
+        bool coordinateAttempt =
+            static_cast<size_t>(attempt) < coordinateAttempts;
+        if (coordinateAttempt)
+            operation = 0;
+
         bool canAddClick = candidate.addedClicks < m_config.maxClicks &&
                            windowSpan >= 1;
 
@@ -438,11 +530,18 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
             std::uniform_int_distribution<size_t> indexPick(
                 0, candidate.actions.size() - 1
             );
-            size_t index = indexPick(m_rng);
+            size_t index = coordinateAttempt
+                ? static_cast<size_t>(attempt / 2)
+                : indexPick(m_rng);
 
             int oldFrame = candidate.actions[index].frame;
-            std::uniform_int_distribution<int> offsetPick(-3, 3);
-            int offset = offsetPick(m_rng);
+            int mutationRadius = std::min(16, 3 + m_stagnantGenerations * 2);
+            std::uniform_int_distribution<int> offsetPick(
+                -mutationRadius, mutationRadius
+            );
+            int offset = coordinateAttempt
+                ? ((attempt % 2) == 0 ? -1 : 1)
+                : offsetPick(m_rng);
             if (offset == 0)
                 offset = (m_rng() & 1u) ? 1 : -1;
 
@@ -519,7 +618,10 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
                 int maxShift = m_config.windowEnd - releaseFrame;
 
                 if (minShift <= maxShift && minShift != maxShift) {
-                    std::uniform_int_distribution<int> shiftPick(-3, 3);
+                    int mutationRadius = std::min(16, 3 + m_stagnantGenerations * 2);
+                    std::uniform_int_distribution<int> shiftPick(
+                        -mutationRadius, mutationRadius
+                    );
                     int shift = shiftPick(m_rng);
                     if (shift == 0)
                         shift = (m_rng() & 1u) ? 1 : -1;
@@ -564,7 +666,10 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
                 if (pressFrame >= releaseFrame)
                     continue;
 
-                std::uniform_int_distribution<int> durationOffset(-2, 2);
+                int durationRadius = std::min(8, 2 + m_stagnantGenerations / 2);
+                std::uniform_int_distribution<int> durationOffset(
+                    -durationRadius, durationRadius
+                );
                 int offset = durationOffset(m_rng);
                 if (offset == 0)
                     offset = (m_rng() & 1u) ? 1 : -1;
@@ -685,6 +790,10 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
             [](TimedAction const& a, TimedAction const& b) {
                 return a.frame < b.frame;
             });
+
+        // Reject impossible button-state transitions before simulating them.
+        if (!validCandidate(candidate))
+            continue;
 
         std::string key = candidateKey(candidate);
         if (!m_seenCandidates.insert(key).second) {
@@ -830,6 +939,40 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                 }
 
                 auto sufficientlyDifferent = [&](Node const& candidate) {
+                    // Preserve physically distinct outcomes, not just distinct
+                    // input sequences. Normalize by each target interval width.
+                    if (candidate.stateValid) {
+                        for (Node const& kept : selected) {
+                            if (!kept.stateValid)
+                                continue;
+
+                            auto normalizedDelta = [](double a, double b,
+                                                      Range const& range,
+                                                      bool angular = false) {
+                                double delta = angular
+                                    ? std::abs(wrapAngle(a - b))
+                                    : std::abs(a - b);
+                                double scale = range.enabled
+                                    ? (angular
+                                        ? std::abs(wrapAngle(range.hi - range.lo))
+                                        : std::abs(range.hi - range.lo))
+                                    : 1.0;
+                                return delta / std::max(scale, 1e-3);
+                            };
+
+                            double stateDistance =
+                                normalizedDelta(candidate.x, kept.x, m_target.x) +
+                                normalizedDelta(candidate.y, kept.y, m_target.y) +
+                                normalizedDelta(candidate.rotation, kept.rotation,
+                                                m_target.rotation, true) +
+                                normalizedDelta(candidate.yVelocity, kept.yVelocity,
+                                                m_target.yVelocity);
+
+                            if (stateDistance < 1.0)
+                                return false;
+                        }
+                    }
+
                     auto found = selectedByShape.find(actionShape(candidate));
                     if (found == selectedByShape.end())
                         return true;
@@ -837,7 +980,6 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                     for (size_t index : found->second) {
                         Node const& kept = selected[index];
 
-                        // Verify exact shape in the unlikely event of a hash collision.
                         if (candidate.actions.size() != kept.actions.size())
                             continue;
 
@@ -902,6 +1044,12 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                     [](Node const& a, Node const& b) {
                         return a.score < b.score;
                     });
+
+                if (m_status.bestGeneration == m_frame)
+                    m_stagnantGenerations = 0;
+                else
+                    ++m_stagnantGenerations;
+                m_status.stagnantGenerations = m_stagnantGenerations;
 
                 log::info(
                     "[Align] Generation {} complete: generationBest={}, globalBest={}, "
@@ -999,6 +1147,14 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
             m_status.generationBestScore = std::min(
                 m_status.generationBestScore, m_candidate.score
             );
+
+            m_candidate.stateValid = player != nullptr;
+            if (player) {
+                m_candidate.x = player->getPositionX();
+                m_candidate.y = player->getPositionY();
+                m_candidate.rotation = player->getRotation();
+                m_candidate.yVelocity = player->m_yVelocity;
+            }
 
             if (m_candidate.score < m_status.bestScore) {
                 m_status.bestScore = m_candidate.score;
@@ -1210,6 +1366,7 @@ void AlignmentSolver::clear() {
     m_solution.clear();
     m_playback.clear();
     m_seenCandidates.clear();
+    m_stagnantGenerations = 0;
     m_status = SolverStatus{};
 }
 
