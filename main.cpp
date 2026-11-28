@@ -1,4 +1,5 @@
 #include <Geode/Geode.hpp>
+#include <chrono>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -23,6 +24,19 @@ class $modify(AlignPlayLayer, PlayLayer) {
         }
 
         PlayLayer::destroyPlayer(player, object);
+    }
+
+    // A candidate that reaches the level end is invalid. Do not run the
+    // completion sequence or allow the search to jump to the end screen.
+    void levelComplete() {
+        auto& solver = align::AlignmentSolver::get();
+        if (solver.isStepping()) {
+            solver.markDead();
+            log::debug("[Align] Candidate rejected: reached level end");
+            return;
+        }
+
+        PlayLayer::levelComplete();
     }
 
     // Close the overlay before the level and its objects are destroyed.
@@ -74,10 +88,14 @@ class $modify(AlignGJBGL, GJBaseGameLayer) {
         if (auto* play = PlayLayer::get();
             play && static_cast<GJBaseGameLayer*>(play) == this) {
             if (solver.frozen() && !solver.isStepping()) {
-                // The pause overlay may not receive scheduled updates while
-                // the game is paused. Drive the solver from the game layer,
-                // but keep the normal simulation frozen.
-                solver.tick(play, 6.0);
+                // Keep the game frozen and throttle candidate work to 30 Hz.
+                // The black overlay hides the live level while search runs.
+                static auto lastSolverTick = std::chrono::steady_clock::time_point{};
+                auto now = std::chrono::steady_clock::now();
+                if (now - lastSolverTick >= std::chrono::milliseconds(33)) {
+                    lastSolverTick = now;
+                    solver.tick(play, 2.0);
+                }
                 return;
             }
         }
