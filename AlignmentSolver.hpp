@@ -1,0 +1,166 @@
+#pragma once
+
+#include <Geode/Geode.hpp>
+#include "StateSnapshot.hpp"
+#include <chrono>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace align {
+
+struct Range {
+    bool enabled = false;
+    double lo = 0.0;
+    double hi = 0.0;
+
+    bool contains(double value) const;
+};
+
+struct Target {
+    Range x;
+    Range y;
+    Range rotation;
+    Range yVelocity;
+    bool usePlayer2 = false;
+
+    double score(PlayerObject* player) const;
+};
+
+enum class ActionType : uint8_t {
+    None,
+    Press,
+    Release,
+    Swift,
+    Unswift,
+    Double
+};
+
+char const* actionName(ActionType action);
+
+struct TimedAction {
+    int frame = 0;
+    ActionType type = ActionType::None;
+};
+
+struct MacroInput {
+    int frame = 0;
+    int button = 1;
+    bool down = false;
+    bool player2 = false;
+};
+
+struct SolverConfig {
+    int windowStart = 0;
+    int windowEnd = 30;
+    int evalFrame = 31;
+    int maxClicks = 2;
+    int tps = 240;
+    size_t beamWidth = 64;
+    size_t maxNodes = 20000;
+    bool allowSwift = true;
+    bool allowUnswift = true;
+    bool allowDouble = false;
+    bool exhaustive = false;
+};
+
+struct SolverStatus {
+    bool running = false;
+    bool solved = false;
+    bool frozen = false;
+    bool stepping = false;
+    bool preparing = false;
+    bool died = false;
+    uint64_t iterations = 0;
+    uint64_t nodesGenerated = 0;
+    uint64_t survivingBranches = 0;
+    double bestScore = 1e18;
+    double elapsedSeconds = 0.0;
+    int currentFrame = 0;
+    int progress = -1;
+    int relativeProgress = -1;
+    int beamSize = 0;
+    int nextSize = 0;
+    int beamIndex = 0;
+    int lastProgressBefore = -1;
+    int lastProgressAfter = -1;
+    int lastStepQueuedEvents = 0;
+    std::string message;
+};
+
+class AlignmentSolver {
+public:
+    static AlignmentSolver& get();
+
+    bool setStart(PlayLayer* playLayer);
+    bool loadMacro(std::filesystem::path const& path);
+    bool loadMacroText(std::string const& text);
+    bool hasMacro() const { return !m_macro.empty(); }
+    size_t macroInputCount() const { return m_macro.size(); }
+    bool begin(PlayLayer* playLayer, SolverConfig const& config, Target const& target);
+    void stop(PlayLayer* playLayer, std::string message = "Stopped");
+    void tick(PlayLayer* playLayer, double budgetMilliseconds);
+    void clear();
+
+    void setFrozen(bool frozen) { m_frozen = frozen; }
+    bool frozen() const { return m_frozen; }
+    bool isStepping() const { return m_stepping; }
+    bool hasStart() const { return m_start.valid(); }
+    void markDead() { m_died = true; }
+
+    void startAutoPlay(PlayLayer* playLayer);
+    void autoPlayInject(PlayLayer* playLayer);
+
+    SolverStatus const& status() const { return m_status; }
+    std::vector<TimedAction> const& solution() const { return m_solution; }
+    std::string describe() const;
+    std::string macroText() const;
+
+private:
+    struct Node {
+        StateSnapshot snapshot;
+        bool held = false;
+        int clicks = 0;
+        double score = 0.0;
+        std::vector<TimedAction> actions;
+    };
+
+    static bool plan(ActionType action, bool held, std::vector<bool>& events,
+                     bool& nextHeld, int& downCount);
+
+    bool step(PlayLayer* playLayer, std::vector<bool> const& events);
+    bool advanceTo(PlayLayer* playLayer, int relativeProgress);
+    int rel(PlayLayer* playLayer) const;
+    bool project(PlayLayer* playLayer, double& score);
+    void finish(PlayLayer* playLayer, bool solved, std::string message);
+    void expand(PlayLayer* playLayer, Node const& node);
+    void buildPlayback();
+
+    SolverConfig m_config;
+    Target m_target;
+    StateSnapshot m_start;
+    std::vector<MacroInput> m_macro;
+    std::filesystem::path m_macroPath;
+
+    std::vector<Node> m_beam;
+    std::vector<Node> m_next;
+    size_t m_beamIndex = 0;
+
+    int m_frame = 0;
+    bool m_preparing = false;
+    bool m_stepping = false;
+    bool m_died = false;
+    bool m_frozen = false;
+    bool m_autoPlay = false;
+
+    std::vector<TimedAction> m_pending;
+    std::vector<TimedAction> m_solution;
+    std::map<int, std::vector<bool>> m_playback;
+    int m_lastAutoProgress = -1;
+
+    SolverStatus m_status;
+    std::chrono::steady_clock::time_point m_startedAt;
+};
+
+} // namespace align

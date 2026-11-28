@@ -1,0 +1,20 @@
+{
+  "geode": "5.8.2",
+  "gd": { "win": "2.2081" },
+  "id": "mochi.alignment-solver",
+  "name": "Alignment Solver",
+  "version": "v0.1.0",
+  "developer": "mochi",
+  "description": "Searches for click/release/swift/unswift sequences that land the player inside target X/Y/rotation/Y-velocity ranges.",
+  "tags": ["utility", "editor", "developer"],
+  "settings": {
+    "tps": {
+      "type": "int",
+      "default": 240,
+      "min": 60,
+      "max": 960,
+      "name": "Physics TPS",
+      "description": "Must match the TPS your macro / physics bypass runs at."
+    }
+  }
+}

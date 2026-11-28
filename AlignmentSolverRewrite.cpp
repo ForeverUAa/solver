@@ -1,0 +1,801 @@
+#include "AlignmentSolver.hpp"
+#include "GdrReader.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cctype>
+#include <fstream>
+#include <limits>
+#include <regex>
+#include <sstream>
+
+using namespace geode::prelude;
+
+namespace align {
+
+AlignmentSolver& AlignmentSolver::get() {
+    static AlignmentSolver solver;
+    return solver;
+}
+
+char const* actionName(ActionType action) {
+    switch (action) {
+        case ActionType::None: return "None";
+        case ActionType::Press: return "Press";
+        case ActionType::Release: return "Release";
+        case ActionType::Swift: return "Swift";
+        case ActionType::Unswift: return "Unswift";
+        case ActionType::Double: return "Double";
+    }
+    return "Unknown";
+}
+
+static double wrapAngle(double angle) {
+    angle = std::fmod(angle + 180.0, 360.0);
+    if (angle < 0.0)
+        angle += 360.0;
+    return angle - 180.0;
+}
+
+bool Range::contains(double value) const {
+    if (!enabled)
+        return true;
+
+    if (!std::isfinite(value) || !std::isfinite(lo) || !std::isfinite(hi))
+        return false;
+
+    if (std::abs(hi - lo) >= 360.0)
+        return true;
+
+    if (lo <= hi)
+        return value >= lo && value <= hi;
+
+    return value >= lo || value <= hi;
+}
+
+double Target::score(PlayerObject* player) const {
+    if (!player)
+        return std::numeric_limits<double>::infinity();
+
+    double result = 0.0;
+
+    auto add = [&](Range const& range, double value) {
+        if (!range.enabled)
+            return;
+
+        double low = range.lo;
+        double high = range.hi;
+
+        if (low <= high) {
+            if (value < low)
+                result += std::log1p((low - value) / std::max(high - low, 1e-3));
+            else if (value > high)
+                result += std::log1p((value - high) / std::max(high - low, 1e-3));
+        }
+        else {
+            if (!range.contains(value)) {
+                double distanceToLow = std::abs(wrapAngle(value - low));
+                double distanceToHigh = std::abs(wrapAngle(value - high));
+                result += std::log1p(std::min(distanceToLow, distanceToHigh) /
+                                     std::max(std::abs(wrapAngle(high - low)), 1e-3));
+            }
+        }
+    };
+
+    add(x, player->getPositionX());
+    add(y, player->getPositionY());
+
+    if (rotation.enabled) {
+        double value = wrapAngle(player->getRotation());
+        double low = wrapAngle(rotation.lo);
+        double high = wrapAngle(rotation.hi);
+
+        if (std::abs(wrapAngle(high - low)) < 360.0 && !rotation.contains(value)) {
+            double distance = std::min(
+                std::abs(wrapAngle(value - low)),
+                std::abs(wrapAngle(value - high))
+            );
+            result += std::log1p(distance / std::max(std::abs(wrapAngle(high - low)), 1e-3));
+        }
+    }
+
+    add(yVelocity, player->m_yVelocity);
+
+    return std::isfinite(result) ? result : std::numeric_limits<double>::infinity();
+}
+
+bool AlignmentSolver::plan(ActionType action, bool held,
+                           std::vector<bool>& events,
+                           bool& nextHeld, int& downCount) {
+    events.clear();
+    nextHeld = held;
+    downCount = 0;
+
+    switch (action) {
+        case ActionType::None:
+            return true;
+
+        case ActionType::Press:
+            if (held)
+                return false;
+            events = {true};
+            nextHeld = true;
+            downCount = 1;
+            return true;
+
+        case ActionType::Release:
+            if (!held)
+                return false;
+            events = {false};
+            nextHeld = false;
+            return true;
+
+        case ActionType::Swift:
+            if (held)
+                return false;
+            events = {true, false};
+            nextHeld = false;
+            downCount = 1;
+            return true;
+
+        case ActionType::Unswift:
+            if (!held)
+                return false;
+            events = {false, true};
+            nextHeld = true;
+            downCount = 1;
+            return true;
+
+        case ActionType::Double:
+            if (held)
+                events = {false, true, false, true};
+            else
+                events = {true, false, true, false};
+            nextHeld = !held;
+            downCount = 2;
+            return true;
+    }
+
+    return false;
+}
+
+int AlignmentSolver::rel(PlayLayer* playLayer) const {
+    if (!playLayer || !m_start.valid())
+        return -1;
+
+    return static_cast<int>(playLayer->m_gameState.m_currentProgress) - m_start.progress();
+}
+
+bool AlignmentSolver::step(PlayLayer* playLayer, std::vector<bool> const& events) {
+    if (!playLayer || m_config.tps <= 0)
+        return false;
+
+    m_stepping = true;
+    m_died = false;
+
+    struct SteppingGuard {
+        bool& value;
+        ~SteppingGuard() { value = false; }
+    } guard{m_stepping};
+
+    try {
+        int relativeBefore = rel(playLayer);
+
+        if (relativeBefore >= 0) {
+            for (MacroInput const& macroInput : m_macro) {
+                if (macroInput.frame == relativeBefore &&
+                    (relativeBefore < m_config.windowStart ||
+                     relativeBefore > m_config.windowEnd)) {
+                    playLayer->queueButton(
+                        macroInput.button,
+                        macroInput.down,
+                        macroInput.player2,
+                        0.0
+                    );
+                }
+            }
+        }
+
+        for (bool down : events)
+            playLayer->queueButton(1, down, false, 0.0);
+
+        m_status.lastStepQueuedEvents = static_cast<int>(events.size());
+        int before = static_cast<int>(playLayer->m_gameState.m_currentProgress);
+
+        float dt = 1.0f / static_cast<float>(m_config.tps);
+        playLayer->update(dt);
+
+        int after = static_cast<int>(playLayer->m_gameState.m_currentProgress);
+
+        if (!m_died && after == before) {
+            for (int i = 0;
+                 i < 8 && after == before && !m_died;
+                 ++i) {
+                playLayer->update(dt / 4.0f);
+                after = static_cast<int>(playLayer->m_gameState.m_currentProgress);
+            }
+        }
+
+        m_status.lastProgressBefore = before;
+        m_status.lastProgressAfter = after;
+        m_status.progress = after;
+        m_status.relativeProgress = rel(playLayer);
+
+        if (m_died || after < before)
+            return false;
+
+        return true;
+    }
+    catch (...) {
+        m_died = true;
+        m_status.died = true;
+        return false;
+    }
+}
+
+bool AlignmentSolver::advanceTo(PlayLayer* playLayer, int relativeProgress) {
+    static std::vector<bool> const noEvents;
+
+    int limit = std::max(1, m_config.tps * 20);
+
+    for (int i = 0; i < limit && rel(playLayer) < relativeProgress; ++i) {
+        if (!step(playLayer, noEvents))
+            return false;
+    }
+
+    return rel(playLayer) >= relativeProgress;
+}
+
+bool AlignmentSolver::project(PlayLayer* playLayer, double& score) {
+    if (!advanceTo(playLayer, m_config.evalFrame))
+        return false;
+
+    PlayerObject* player = playLayer->m_player1;
+
+    if (m_target.usePlayer2 && playLayer->m_gameState.m_isDualMode)
+        player = playLayer->m_player2;
+
+    score = m_target.score(player);
+    return std::isfinite(score);
+}
+
+bool AlignmentSolver::setStart(PlayLayer* playLayer) {
+    if (!playLayer)
+        return false;
+
+    m_start = StateSnapshot::capture(playLayer);
+    m_status = SolverStatus{};
+    m_status.message = m_start.valid() ? "Start state captured" : "Start capture failed";
+    m_status.progress = playLayer->m_gameState.m_currentProgress;
+    m_status.relativeProgress = 0;
+
+    log::info("[Align] Set start: progress={}, valid={}",
+        playLayer->m_gameState.m_currentProgress, m_start.valid());
+
+    return m_start.valid();
+}
+
+bool AlignmentSolver::begin(PlayLayer* playLayer,
+                            SolverConfig const& config,
+                            Target const& target) {
+    m_status = SolverStatus{};
+
+    if (!playLayer)
+        return false;
+
+    if (!m_start.valid()) {
+        m_status.message = "Set a start state first";
+        return false;
+    }
+
+    if (config.windowStart < 0 || config.windowEnd < config.windowStart ||
+        config.evalFrame <= config.windowEnd || config.maxClicks < 0 ||
+        config.tps <= 0 || config.beamWidth == 0) {
+        m_status.message = "Invalid solver configuration";
+        return false;
+    }
+
+    if (!target.x.enabled && !target.y.enabled &&
+        !target.rotation.enabled && !target.yVelocity.enabled) {
+        m_status.message = "Enable at least one target range";
+        return false;
+    }
+
+    m_config = config;
+    m_target = target;
+
+    m_solution.clear();
+    m_pending.clear();
+    m_playback.clear();
+    m_beam.clear();
+    m_next.clear();
+    m_beamIndex = 0;
+    m_frame = config.windowStart;
+    m_preparing = true;
+    m_autoPlay = false;
+    m_frozen = true;
+    m_status.running = true;
+    m_status.frozen = true;
+    m_status.preparing = true;
+    m_status.message = "Preparing start state";
+    m_status.currentFrame = m_frame;
+    m_startedAt = std::chrono::steady_clock::now();
+
+    if (!m_start.restore(playLayer)) {
+        m_status.running = false;
+        m_status.preparing = false;
+        m_status.message = "Could not restore start state";
+        m_frozen = false;
+        return false;
+    }
+
+    log::info("[Align] Begin search: start={} end={} eval={}",
+        config.windowStart, config.windowEnd, config.evalFrame);
+
+    return true;
+}
+
+void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
+    static ActionType const actions[] = {
+        ActionType::None,
+        ActionType::Press,
+        ActionType::Release,
+        ActionType::Swift,
+        ActionType::Unswift,
+        ActionType::Double
+    };
+
+    for (ActionType action : actions) {
+        if (action == ActionType::Swift && !m_config.allowSwift)
+            continue;
+        if (action == ActionType::Unswift && !m_config.allowUnswift)
+            continue;
+        if (action == ActionType::Double && !m_config.allowDouble)
+            continue;
+
+        if (m_config.exhaustive &&
+            m_status.nodesGenerated >= m_config.maxNodes)
+            return;
+
+        std::vector<bool> events;
+        bool nextHeld = node.held;
+        int downCount = 0;
+
+        if (!plan(action, node.held, events, nextHeld, downCount))
+            continue;
+        if (node.clicks + downCount > m_config.maxClicks)
+            continue;
+
+        if (!node.snapshot.restore(playLayer)) {
+            log::warn("[Align] Candidate snapshot restore failed: frame={}", m_frame);
+            continue;
+        }
+
+        ++m_status.iterations;
+        ++m_status.nodesGenerated;
+
+        if (!step(playLayer, events)) {
+            log::warn("[Align] Candidate step failed: action={} frame={}",
+                actionName(action), m_frame);
+            continue;
+        }
+
+        Node candidate;
+        candidate.snapshot = StateSnapshot::capture(playLayer);
+
+        if (!candidate.snapshot.valid()) {
+            log::warn("[Align] Candidate capture failed: action={} frame={}",
+                actionName(action), m_frame);
+            continue;
+        }
+
+        candidate.held = nextHeld;
+        candidate.clicks = node.clicks + downCount;
+        candidate.actions = node.actions;
+
+        if (action != ActionType::None)
+            candidate.actions.push_back({m_frame, action});
+
+        double score = 0.0;
+
+        if (!project(playLayer, score)) {
+            log::warn("[Align] Projection failed: action={} frame={} relative={}",
+                actionName(action), m_frame, rel(playLayer));
+            continue;
+        }
+
+        ++m_status.survivingBranches;
+        candidate.score = score;
+
+        if (score < m_status.bestScore)
+            m_status.bestScore = score;
+
+        if (score <= 0.0) {
+            m_pending = candidate.actions;
+            m_status.solved = true;
+            finish(playLayer, true, "Solution found");
+            return;
+        }
+
+        m_next.push_back(std::move(candidate));
+    }
+}
+
+void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
+    if (!m_status.running || !playLayer)
+        return;
+
+    auto start = std::chrono::steady_clock::now();
+
+    auto budgetExpired = [&]() {
+        return std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start
+        ).count() >= std::max(0.0, budgetMilliseconds);
+    };
+
+    if (m_preparing) {
+        m_status.message = "Advancing to input window " + std::to_string(m_config.windowStart);
+
+        if (!advanceTo(playLayer, m_config.windowStart)) {
+            finish(playLayer, false, "Could not reach input window or player died");
+            return;
+        }
+
+        Node root;
+        root.snapshot = StateSnapshot::capture(playLayer);
+
+        if (!root.snapshot.valid()) {
+            finish(playLayer, false, "Could not capture input-window state");
+            return;
+        }
+
+        root.held = root.snapshot.held();
+        m_beam.push_back(std::move(root));
+        m_preparing = false;
+        m_status.message = "Searching frame " + std::to_string(m_frame);
+    }
+
+    while (m_status.running && !budgetExpired()) {
+        if (m_beamIndex >= m_beam.size()) {
+            if (m_next.empty()) {
+                finish(playLayer, false, "Every branch died or was pruned");
+                break;
+            }
+
+            if (m_config.exhaustive) {
+                m_beam = std::move(m_next);
+            }
+            else {
+                std::sort(m_next.begin(), m_next.end(),
+                    [](Node const& a, Node const& b) { return a.score < b.score; });
+
+                if (m_next.size() > m_config.beamWidth)
+                    m_next.resize(m_config.beamWidth);
+
+                m_beam = std::move(m_next);
+            }
+
+            m_next.clear();
+            m_beamIndex = 0;
+            ++m_frame;
+
+            if (m_frame > m_config.windowEnd) {
+                finish(playLayer, false, "No solution found in selected window");
+                break;
+            }
+
+            m_status.message = "Searching frame " + std::to_string(m_frame);
+        }
+
+        expand(playLayer, m_beam[m_beamIndex++]);
+
+        m_status.beamSize = static_cast<int>(m_beam.size());
+        m_status.nextSize = static_cast<int>(m_next.size());
+        m_status.beamIndex = static_cast<int>(m_beamIndex);
+        m_status.currentFrame = m_frame;
+        m_status.progress = playLayer->m_gameState.m_currentProgress;
+        m_status.relativeProgress = rel(playLayer);
+        m_status.elapsedSeconds = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - m_startedAt
+        ).count();
+    }
+}
+
+void AlignmentSolver::finish(PlayLayer* playLayer, bool solved, std::string message) {
+    m_status.running = false;
+    m_status.solved = solved;
+    m_status.preparing = false;
+    m_status.message = std::move(message);
+
+    if (solved) {
+        m_solution = m_pending;
+        buildPlayback();
+    }
+
+    m_beam.clear();
+    m_next.clear();
+    m_beamIndex = 0;
+
+    if (playLayer && m_start.valid())
+        m_start.restore(playLayer);
+
+    m_preparing = false;
+}
+
+void AlignmentSolver::stop(PlayLayer* playLayer, std::string message) {
+    if (m_status.running)
+        finish(playLayer, false, std::move(message));
+}
+
+void AlignmentSolver::buildPlayback() {
+    m_playback.clear();
+
+    bool held = m_start.held();
+
+    for (TimedAction const& action : m_solution) {
+        std::vector<bool> events;
+        bool nextHeld = held;
+        int downCount = 0;
+
+        if (plan(action.type, held, events, nextHeld, downCount))
+            m_playback[action.frame] = events;
+
+        held = nextHeld;
+    }
+}
+
+void AlignmentSolver::startAutoPlay(PlayLayer* playLayer) {
+    if (!m_status.solved || !playLayer || !m_start.valid())
+        return;
+
+    if (!m_start.restore(playLayer))
+        return;
+
+    m_lastAutoProgress = -1;
+    m_autoPlay = true;
+    m_frozen = false;
+}
+
+void AlignmentSolver::autoPlayInject(PlayLayer* playLayer) {
+    if (!m_autoPlay || m_stepping || !playLayer)
+        return;
+
+    int relative = rel(playLayer);
+
+    if (relative < 0)
+        return;
+
+    if (relative > m_config.evalFrame) {
+        m_autoPlay = false;
+        return;
+    }
+
+    if (relative == m_lastAutoProgress)
+        return;
+
+    m_lastAutoProgress = relative;
+
+    auto found = m_playback.find(relative);
+    if (found == m_playback.end())
+        return;
+
+    for (bool down : found->second)
+        playLayer->queueButton(1, down, false, 0.0);
+}
+
+void AlignmentSolver::clear() {
+    m_autoPlay = false;
+    m_preparing = false;
+    m_stepping = false;
+    m_frozen = false;
+    m_died = true;
+
+    for (Node& node : m_beam)
+        node.snapshot.release();
+    for (Node& node : m_next)
+        node.snapshot.release();
+
+    m_start.release();
+    m_beam.clear();
+    m_next.clear();
+    m_pending.clear();
+    m_solution.clear();
+    m_playback.clear();
+    m_status = SolverStatus{};
+}
+
+std::string AlignmentSolver::describe() const {
+    if (m_solution.empty())
+        return m_status.solved ? "Solved with no inputs (coast)" : "";
+
+    std::ostringstream output;
+    for (TimedAction const& action : m_solution) {
+        output << "Frame " << (m_start.progress() + action.frame)
+               << ": " << actionName(action.type) << "\n";
+    }
+    return output.str();
+}
+
+std::string AlignmentSolver::macroText() const {
+    std::ostringstream output;
+
+    output << "# Alignment Solver | start step " << m_start.progress()
+           << " | tps " << m_config.tps << "\n";
+
+    for (MacroInput const& macroInput : m_macro) {
+        if (macroInput.frame < m_config.windowStart ||
+            macroInput.frame > m_config.windowEnd) {
+            output << (m_start.progress() + macroInput.frame)
+                   << " " << macroInput.button << " "
+                   << (macroInput.down ? "down" : "up") << "\n";
+        }
+    }
+
+    for (auto const& [frame, events] : m_playback) {
+        for (bool down : events) {
+            output << (m_start.progress() + frame) << " 1 "
+                   << (down ? "down" : "up") << "\n";
+        }
+    }
+
+    return output.str();
+}
+
+bool AlignmentSolver::loadMacroText(std::string const& text) {
+    m_macro.clear();
+
+    std::istringstream input(text);
+    std::string line;
+
+    while (std::getline(input, line)) {
+        if (line.empty() || line[0] == '#')
+            continue;
+
+        for (char& c : line)
+            if (c == ',' || c == ';' || c == '\t') c = ' ';
+
+        std::istringstream tokens(line);
+        int frame = 0;
+        int button = 1;
+        std::string first;
+
+        if (!(tokens >> frame >> first))
+            continue;
+
+        std::string action;
+        bool down = false;
+        bool parsed = false;
+
+        if (first.find_first_not_of("0123456789") == std::string::npos) {
+            button = std::stoi(first);
+            if (!(tokens >> action))
+                continue;
+        }
+        else {
+            action = first;
+        }
+
+        std::transform(action.begin(), action.end(), action.begin(),
+            [](unsigned char c) { return (char)std::tolower(c); });
+
+        if (action == "down" || action == "press" || action == "1" || action == "true" || action == "p") {
+            down = true;
+            parsed = true;
+        }
+        else if (action == "up" || action == "release" || action == "0" || action == "false" || action == "r") {
+            down = false;
+            parsed = true;
+        }
+
+        if (parsed && frame >= 0 && button >= 1)
+            m_macro.push_back({frame, button, down, false});
+    }
+
+    if (!m_macro.empty()) {
+        std::sort(m_macro.begin(), m_macro.end(),
+            [](MacroInput const& a, MacroInput const& b) {
+                return a.frame < b.frame;
+            });
+        log::info("[Align] Parsed text macro inputs: {}", m_macro.size());
+        return true;
+    }
+
+    static std::regex frameObject(
+        "\\\"frame\\\"\\s*:\\s*(\\d+)"
+        "[^{}]*?"
+        "\\\"(?:button|p)\\\"\\s*:\\s*(\\d+)"
+        "[^{}]*?"
+        "\\\"(?:down|isDown|pressed)\\\"\\s*:\\s*(true|false|1|0)",
+        std::regex::icase
+    );
+
+    std::smatch match;
+    std::string remaining = text;
+
+    while (std::regex_search(remaining, match, frameObject)) {
+        int frame = std::stoi(match[1]);
+        int button = std::stoi(match[2]);
+        std::string value = match[3];
+        std::transform(value.begin(), value.end(), value.begin(),
+            [](unsigned char c) { return (char)std::tolower(c); });
+
+        m_macro.push_back({frame, button,
+            value == "true" || value == "1", false});
+
+        remaining = match.suffix().str();
+    }
+
+    if (!m_macro.empty()) {
+        std::sort(m_macro.begin(), m_macro.end(),
+            [](MacroInput const& a, MacroInput const& b) {
+                return a.frame < b.frame;
+            });
+        log::info("[Align] Parsed JSON macro inputs: {}", m_macro.size());
+        return true;
+    }
+
+    m_status.message = "No supported text macro inputs found";
+    return false;
+}
+
+bool AlignmentSolver::loadMacro(std::filesystem::path const& path) {
+    m_macro.clear();
+    m_macroPath = path;
+
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return false;
+
+    std::string content(
+        (std::istreambuf_iterator<char>(file)),
+        std::istreambuf_iterator<char>()
+    );
+
+    if (content.size() >= 4 && content.compare(0, 4, "ECH2", 4) == 0) {
+        m_macro.clear();
+        m_status.message = "Echo replay loaded (0 extractable inputs)";
+        log::info("[Align] Echo replay recognized: {}", path.filename().string());
+        return true;
+    }
+
+    if (path.extension().string() == ".gdr" ||
+        path.extension().string() == ".gdr2" ||
+        (content.size() >= 3 && content.compare(0, 3, "GDR", 3) == 0)) {
+        GdrReplay replay;
+        std::string error;
+
+        if (!readGdrFile(path.string(), replay, error)) {
+            m_status.message = "GDR import failed: " + error;
+            log::warn("[Align] GDR import failed: {}", error);
+            return false;
+        }
+
+        m_macro.reserve(replay.inputs.size());
+
+        for (GdrInput const& input : replay.inputs) {
+            m_macro.push_back({
+                static_cast<int>(input.frame),
+                std::max<int>(1, input.button),
+                input.down,
+                input.player2
+            });
+        }
+
+        m_status.message = "GDR macro loaded (" +
+            std::to_string(m_macro.size()) + " inputs)";
+
+        log::info("[Align] Loaded GDR macro: {} inputs, {:.1f} TPS",
+            m_macro.size(), replay.framerate);
+
+        return true;
+    }
+
+    if (!loadMacroText(content)) {
+        m_status.message = "Unsupported replay format: " + path.filename().string();
+        return false;
+    }
+
+    return true;
+}
+
+} // namespace align
