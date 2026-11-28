@@ -312,6 +312,30 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_config = config;
     m_target = target;
 
+    // GDR frames are relative to the recording timeline. Keep fixed macro
+    // inputs after the search window in the replay, and evaluate only after
+    // the final recorded input has been applied.
+    int lastMacroFrame = -1;
+    for (MacroInput const& input : m_macro)
+        lastMacroFrame = std::max(lastMacroFrame, input.frame);
+
+    static constexpr int maxMacroTimelineFrames = 1'000'000;
+    if (lastMacroFrame >= maxMacroTimelineFrames) {
+        m_status.message = "GDR timeline is too large to simulate safely";
+        return false;
+    }
+
+    if (lastMacroFrame >= m_config.evalFrame) {
+        int previousEvalFrame = m_config.evalFrame;
+        m_config.evalFrame = lastMacroFrame + 1;
+        log::info(
+            "[Align] Extended evaluation frame {} -> {} to include all {} macro inputs",
+            previousEvalFrame,
+            m_config.evalFrame,
+            m_macro.size()
+        );
+    }
+
     // step() runs once per simulated frame for every candidate. Index macro
     // events by frame once instead of scanning the entire macro on every step.
     m_macroByFrame.clear();
