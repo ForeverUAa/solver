@@ -883,8 +883,6 @@ void SolverOverlay::onClose(CCObject*) {
 void SolverOverlay::update(float dt) {
     auto& solver = AlignmentSolver::get();
 
-    solver.tick(PlayLayer::get(), 6.0);
-
     auto const& status = solver.status();
 
     if (m_statusOverrideSeconds > 0.f) {
