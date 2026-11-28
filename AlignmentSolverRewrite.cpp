@@ -444,9 +444,9 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
             );
 
             if (newFrame == oldFrame) {
-                if (oldFrame < m_config.windowEnd)
+                if (oldFrame < upperFrame)
                     ++newFrame;
-                else if (oldFrame > m_config.windowStart)
+                else if (oldFrame > lowerFrame)
                     --newFrame;
             }
 
@@ -566,12 +566,36 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
             );
             size_t index = indexPick(m_rng);
             int oldFrame = candidate.actions[index].frame;
-            int newFrame = framePick(m_rng);
+            int lowerFrame = m_config.windowStart;
+            int upperFrame = m_config.windowEnd;
+
+            TimedAction const& selectedAction = candidate.actions[index];
+            if (selectedAction.generated && selectedAction.generatedPair > 0) {
+                for (size_t i = 0; i < candidate.actions.size(); ++i) {
+                    if (i == index ||
+                        candidate.actions[i].generatedPair != selectedAction.generatedPair)
+                        continue;
+
+                    int pairedFrame = candidate.actions[i].frame;
+                    if (selectedAction.type == ActionType::Press)
+                        upperFrame = std::min(upperFrame, pairedFrame - 1);
+                    else if (selectedAction.type == ActionType::Release)
+                        lowerFrame = std::max(lowerFrame, pairedFrame + 1);
+                }
+            }
+
+            if (lowerFrame > upperFrame)
+                continue;
+
+            std::uniform_int_distribution<int> largeFramePick(
+                lowerFrame, upperFrame
+            );
+            int newFrame = largeFramePick(m_rng);
 
             if (newFrame == oldFrame) {
-                if (newFrame < m_config.windowEnd)
+                if (newFrame < upperFrame)
                     ++newFrame;
-                else if (newFrame > m_config.windowStart)
+                else if (newFrame > lowerFrame)
                     --newFrame;
             }
 
