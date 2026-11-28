@@ -370,15 +370,13 @@ bool AlignmentSolver::evaluateCandidate(PlayLayer* playLayer, Node& candidate) {
                candidate.actions[actionIndex].frame == frame) {
             TimedAction const& action = candidate.actions[actionIndex];
 
-            std::vector<bool> actionEvents;
-            bool nextHeld = held;
-            int downCount = 0;
-
-            if (!plan(action.type, held, actionEvents, nextHeld, downCount))
+            if (action.type != ActionType::Press &&
+                action.type != ActionType::Release)
                 return false;
 
-            events.insert(events.end(), actionEvents.begin(), actionEvents.end());
-            held = nextHeld;
+            bool down = action.type == ActionType::Press;
+            events.push_back(down);
+            held = down;
             ++actionIndex;
         }
 
@@ -633,19 +631,14 @@ void AlignmentSolver::stop(PlayLayer* playLayer, std::string message) {
 void AlignmentSolver::buildPlayback() {
     m_playback.clear();
 
-    bool held = m_start.held();
-
     for (TimedAction const& action : m_solution) {
-        std::vector<bool> events;
-        bool nextHeld = held;
-        int downCount = 0;
-
-        if (!plan(action.type, held, events, nextHeld, downCount))
+        if (action.type != ActionType::Press &&
+            action.type != ActionType::Release)
             continue;
 
-        auto& frameEvents = m_playback[action.frame];
-        frameEvents.insert(frameEvents.end(), events.begin(), events.end());
-        held = nextHeld;
+        m_playback[action.frame].push_back(
+            action.type == ActionType::Press
+        );
     }
 }
 
