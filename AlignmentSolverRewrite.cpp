@@ -358,7 +358,6 @@ bool AlignmentSolver::evaluateCandidate(PlayLayer* playLayer, Node& candidate) {
         return false;
 
     m_simulationFrame = 0;
-    bool held = m_start.held();
     size_t actionIndex = 0;
     static std::vector<bool> const noEvents;
 
@@ -374,9 +373,7 @@ bool AlignmentSolver::evaluateCandidate(PlayLayer* playLayer, Node& candidate) {
                 action.type != ActionType::Release)
                 return false;
 
-            bool down = action.type == ActionType::Press;
-            events.push_back(down);
-            held = down;
+            events.push_back(action.type == ActionType::Press);
             ++actionIndex;
         }
 
