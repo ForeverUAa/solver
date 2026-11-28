@@ -174,6 +174,7 @@ private:
 
     SolverStatus m_status;
     std::chrono::steady_clock::time_point m_startedAt;
+    cocos2d::CCLayerColor* m_blackout{};
 };
 
 } // namespace align
