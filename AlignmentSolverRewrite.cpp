@@ -317,7 +317,7 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_next.clear();
     m_seenCandidates.clear();
     m_beamIndex = 0;
-    m_frame = config.windowStart;
+    m_frame = 0;
     m_simulationFrame = 0;
     m_preparing = true;
     m_autoPlay = false;
@@ -326,7 +326,7 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_status.frozen = true;
     m_status.preparing = true;
     m_status.message = "Preparing start state";
-    m_status.currentFrame = m_frame;
+    m_status.currentFrame = 0;
     m_startedAt = std::chrono::steady_clock::now();
 
     if (!m_start.restore(playLayer)) {
@@ -705,11 +705,6 @@ void AlignmentSolver::clear() {
     m_simulationFrame = 0;
     m_frozen = false;
     m_died = true;
-
-    for (Node& node : m_beam)
-        node.snapshot.release();
-    for (Node& node : m_next)
-        node.snapshot.release();
 
     m_start.release();
     m_beam.clear();
