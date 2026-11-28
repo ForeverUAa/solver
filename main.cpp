@@ -90,14 +90,9 @@ class $modify(AlignGJBGL, GJBaseGameLayer) {
         if (auto* play = PlayLayer::get();
             play && static_cast<GJBaseGameLayer*>(play) == this) {
             if (solver.frozen() && !solver.isStepping()) {
-                // Keep the game frozen and throttle candidate work to 30 Hz.
-                // The black overlay hides the live level while search runs.
-                static auto lastSolverTick = std::chrono::steady_clock::time_point{};
-                auto now = std::chrono::steady_clock::now();
-                if (now - lastSolverTick >= std::chrono::milliseconds(33)) {
-                    lastSolverTick = now;
-                    solver.tick(play, 2.0);
-                }
+                // Run solver work on every game update. The black overlay hides
+                // the level, so spend a larger per-update budget on candidate replay.
+                solver.tick(play, 8.0);
                 return;
             }
         }
