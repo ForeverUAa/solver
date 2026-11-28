@@ -384,8 +384,6 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
                 if (input.frame == m_frame &&
                     input.button == 1 && !input.player2) {
                     nextHeld = input.down;
-                    if (input.down)
-                        ++downCount;
                 }
             }
         }
