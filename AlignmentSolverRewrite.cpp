@@ -638,19 +638,20 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
             m_next.push_back(std::move(m_candidate));
         }
 
-        m_status.beamSize = static_cast<int>(m_beam.size());
-        m_status.nextSize = static_cast<int>(m_next.size());
-        m_status.beamIndex = static_cast<int>(m_beamIndex);
-        m_status.currentFrame = m_frame;
-        m_status.progress = playLayer->m_gameState.m_currentProgress;
-        m_status.relativeProgress = m_simulationFrame;
-        m_status.elapsedSeconds = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - m_startedAt
-        ).count();
-
         if (simulationSteps >= maxSimulationStepsPerTick)
             break;
     }
+
+    // Refresh status even when the per-tick simulation-step cap is reached.
+    m_status.beamSize = static_cast<int>(m_beam.size());
+    m_status.nextSize = static_cast<int>(m_next.size());
+    m_status.beamIndex = static_cast<int>(m_beamIndex);
+    m_status.currentFrame = m_frame;
+    m_status.progress = playLayer->m_gameState.m_currentProgress;
+    m_status.relativeProgress = m_simulationFrame;
+    m_status.elapsedSeconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - m_startedAt
+    ).count();
 }
 
 
