@@ -133,7 +133,8 @@ private:
 
     bool step(PlayLayer* playLayer, std::vector<bool> const& events,
               bool replayMacroButton = false);
-    bool advanceTo(PlayLayer* playLayer, int relativeFrame);
+    bool advanceTo(PlayLayer* playLayer, int relativeFrame,
+                   bool replayMacroWindow = false);
     int rel(PlayLayer* playLayer) const;
     bool project(PlayLayer* playLayer, double& score);
     void finish(PlayLayer* playLayer, bool solved, std::string message);
