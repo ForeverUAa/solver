@@ -78,6 +78,11 @@ class $modify(AlignGJBGL, GJBaseGameLayer) {
         }
 
         GJBaseGameLayer::update(dt);
+
+        if (auto* play = PlayLayer::get();
+            play && static_cast<GJBaseGameLayer*>(play) == this) {
+            solver.onGameUpdate();
+        }
     }
 
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
