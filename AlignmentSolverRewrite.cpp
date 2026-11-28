@@ -296,7 +296,7 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
 
     if (config.windowStart < 0 || config.windowEnd < config.windowStart ||
         config.evalFrame <= config.windowEnd || config.maxClicks < 0 ||
-        config.tps <= 0 || config.beamWidth == 0) {
+        config.tps <= 0 || config.beamWidth == 0 || config.maxNodes == 0) {
         m_status.message = "Invalid solver configuration";
         return false;
     }
@@ -315,6 +315,7 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_playback.clear();
     m_beam.clear();
     m_next.clear();
+    m_seenCandidates.clear();
     m_beamIndex = 0;
     m_frame = config.windowStart;
     m_simulationFrame = 0;
@@ -342,105 +343,143 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     return true;
 }
 
-void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
-    static ActionType const actions[] = {
-        ActionType::None,
-        ActionType::Replay,
-        ActionType::Press,
-        ActionType::Release,
-        ActionType::Swift,
-        ActionType::Unswift,
-        ActionType::Double
-    };
+std::string AlignmentSolver::candidateKey(Node const& candidate) const {
+    std::ostringstream key;
 
-    bool hasReplayInput = std::any_of(
-        m_macro.begin(), m_macro.end(),
-        [&](MacroInput const& input) {
-            return input.frame == m_frame &&
-                   input.button == 1 && !input.player2;
+    for (TimedAction const& action : candidate.actions) {
+        key << action.frame << ':' << static_cast<int>(action.type) << ';';
+    }
+
+    return key.str();
+}
+
+bool AlignmentSolver::evaluateCandidate(PlayLayer* playLayer, Node& candidate) {
+    if (!playLayer || !m_start.restore(playLayer))
+        return false;
+
+    m_simulationFrame = 0;
+    bool held = m_start.held();
+    size_t actionIndex = 0;
+    static std::vector<bool> const noEvents;
+
+    while (m_simulationFrame < m_config.evalFrame) {
+        int frame = m_simulationFrame;
+        std::vector<bool> events;
+
+        while (actionIndex < candidate.actions.size() &&
+               candidate.actions[actionIndex].frame == frame) {
+            TimedAction const& action = candidate.actions[actionIndex];
+
+            std::vector<bool> actionEvents;
+            bool nextHeld = held;
+            int downCount = 0;
+
+            if (!plan(action.type, held, actionEvents, nextHeld, downCount))
+                return false;
+
+            events.insert(events.end(), actionEvents.begin(), actionEvents.end());
+            held = nextHeld;
+            ++actionIndex;
         }
+
+        if (!step(playLayer, events.empty() ? noEvents : events, false))
+            return false;
+    }
+
+    PlayerObject* player = playLayer->m_player1;
+
+    if (m_target.usePlayer2 && playLayer->m_gameState.m_isDualMode)
+        player = playLayer->m_player2;
+
+    candidate.score = m_target.score(player);
+    return std::isfinite(candidate.score);
+}
+
+void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
+    if (node.actions.empty() || m_status.nodesGenerated >= m_config.maxNodes)
+        return;
+
+    static constexpr int candidatesPerParent = 4;
+
+    std::vector<double> weights(node.actions.size());
+
+    // Later macro inputs are more likely to be selected, but earlier ones
+    // remain reachable through the weighted random selection.
+    for (size_t i = 0; i < weights.size(); ++i)
+        weights[i] = static_cast<double>(i + 1);
+
+    std::discrete_distribution<size_t> pickInput(weights.begin(), weights.end());
+    std::uniform_int_distribution<int> framePick(
+        m_config.windowStart, m_config.windowEnd
     );
 
-    for (ActionType action : actions) {
-        if (action == ActionType::Replay && !hasReplayInput)
-            continue;
-        if (action == ActionType::Swift && !m_config.allowSwift)
-            continue;
-        if (action == ActionType::Unswift && !m_config.allowUnswift)
-            continue;
-        if (action == ActionType::Double && !m_config.allowDouble)
-            continue;
-
-        if (m_config.exhaustive &&
-            m_status.nodesGenerated >= m_config.maxNodes)
+    for (int attempt = 0; attempt < candidatesPerParent; ++attempt) {
+        if (m_status.nodesGenerated >= m_config.maxNodes)
             return;
 
-        std::vector<bool> events;
-        bool nextHeld = node.held;
-        int downCount = 0;
+        Node candidate = node;
+        int maximumChanges = static_cast<int>(
+            std::min<size_t>(4, candidate.actions.size())
+        );
+        std::uniform_int_distribution<int> changeCountPick(1, maximumChanges);
+        int changeCount = changeCountPick(m_rng);
 
-        if (action == ActionType::Replay) {
-            for (MacroInput const& input : m_macro) {
-                if (input.frame == m_frame &&
-                    input.button == 1 && !input.player2) {
-                    nextHeld = input.down;
-                }
+        std::vector<bool> selected(candidate.actions.size(), false);
+        int changed = 0;
+
+        for (int i = 0; i < changeCount * 8 && changed < changeCount; ++i) {
+            size_t index = pickInput(m_rng);
+
+            if (selected[index])
+                continue;
+
+            selected[index] = true;
+
+            int oldFrame = candidate.actions[index].frame;
+            int newFrame = framePick(m_rng);
+
+            if (m_config.windowStart == m_config.windowEnd)
+                continue;
+
+            if (newFrame == oldFrame) {
+                if (oldFrame < m_config.windowEnd)
+                    ++newFrame;
+                else
+                    --newFrame;
             }
-        }
-        else if (!plan(action, node.held, events, nextHeld, downCount)) {
-            continue;
-        }
 
-        if (node.clicks + downCount > m_config.maxClicks)
-            continue;
-
-        if (!node.snapshot.restore(playLayer)) {
-            log::warn("[Align] Candidate snapshot restore failed: frame={}", m_frame);
-            continue;
+            candidate.actions[index].frame = newFrame;
+            ++changed;
         }
 
-        m_simulationFrame = m_frame;
+        if (changed == 0)
+            continue;
+
+        std::stable_sort(candidate.actions.begin(), candidate.actions.end(),
+            [](TimedAction const& a, TimedAction const& b) {
+                return a.frame < b.frame;
+            });
+
+        std::string key = candidateKey(candidate);
+
+        if (!m_seenCandidates.insert(key).second)
+            continue;
 
         ++m_status.iterations;
         ++m_status.nodesGenerated;
 
-        if (!step(playLayer, events, action == ActionType::Replay)) {
-            log::warn("[Align] Candidate step failed: action={} frame={}",
-                actionName(action), m_frame);
-            continue;
-        }
-
-        Node candidate;
-        candidate.snapshot = StateSnapshot::capture(playLayer);
-
-        if (!candidate.snapshot.valid()) {
-            log::warn("[Align] Candidate capture failed: action={} frame={}",
-                actionName(action), m_frame);
-            continue;
-        }
-
-        candidate.held = nextHeld;
-        candidate.clicks = node.clicks + downCount;
-        candidate.actions = node.actions;
-
-        if (action != ActionType::None)
-            candidate.actions.push_back({m_frame, action});
-
-        double score = 0.0;
-
-        if (!project(playLayer, score)) {
-            log::warn("[Align] Projection failed: action={} frame={} relative={}",
-                actionName(action), m_frame, rel(playLayer));
+        if (!evaluateCandidate(playLayer, candidate)) {
+            log::debug("[Align] Random candidate rejected: changes={} generation={}",
+                changed, m_frame);
             continue;
         }
 
         ++m_status.survivingBranches;
-        candidate.score = score;
 
-        if (score < m_status.bestScore)
-            m_status.bestScore = score;
+        if (candidate.score < m_status.bestScore)
+            m_status.bestScore = candidate.score;
 
-        if (score <= 0.0) {
+        if (candidate.score <= 0.0) {
             m_pending = candidate.actions;
             m_status.solved = true;
             finish(playLayer, true, "Solution found");
@@ -464,60 +503,92 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
     };
 
     if (m_preparing) {
-        m_status.message = "Advancing to input window " + std::to_string(m_config.windowStart);
-
-        if (!advanceTo(playLayer, m_config.windowStart)) {
-            finish(playLayer, false, "Could not reach input window or player died");
-            return;
-        }
+        m_status.message = "Preparing original macro candidate";
 
         Node root;
-        root.snapshot = StateSnapshot::capture(playLayer);
 
-        if (!root.snapshot.valid()) {
-            finish(playLayer, false, "Could not capture input-window state");
+        for (MacroInput const& input : m_macro) {
+            if (input.button != 1 || input.player2 ||
+                input.frame < m_config.windowStart ||
+                input.frame > m_config.windowEnd)
+                continue;
+
+            root.actions.push_back({
+                input.frame,
+                input.down ? ActionType::Press : ActionType::Release
+            });
+        }
+
+        std::stable_sort(root.actions.begin(), root.actions.end(),
+            [](TimedAction const& a, TimedAction const& b) {
+                return a.frame < b.frame;
+            });
+
+        if (root.actions.empty()) {
+            finish(playLayer, false, "No P1 inputs found inside the search window");
             return;
         }
 
-        root.held = root.snapshot.held();
+        m_seenCandidates.insert(candidateKey(root));
+        ++m_status.nodesGenerated;
+        ++m_status.iterations;
+
+        if (!evaluateCandidate(playLayer, root)) {
+            finish(playLayer, false, "Original macro could not be replayed from the start state");
+            return;
+        }
+
+        m_status.bestScore = root.score;
+
+        if (root.score <= 0.0) {
+            m_pending = root.actions;
+            finish(playLayer, true, "Original macro already satisfies the target");
+            return;
+        }
+
         m_beam.push_back(std::move(root));
         m_preparing = false;
-        m_status.message = "Searching frame " + std::to_string(m_frame);
+        m_status.preparing = false;
+        m_status.message = "Randomized multi-input search";
     }
 
     while (m_status.running && !budgetExpired()) {
         if (m_beamIndex >= m_beam.size()) {
             if (m_next.empty()) {
-                finish(playLayer, false, "Every branch died or was pruned");
+                finish(
+                    playLayer,
+                    false,
+                    m_status.nodesGenerated >= m_config.maxNodes
+                        ? "Search node limit reached"
+                        : "No new candidates could be generated"
+                );
                 break;
             }
 
-            if (m_config.exhaustive) {
-                m_beam = std::move(m_next);
-            }
-            else {
-                std::sort(m_next.begin(), m_next.end(),
-                    [](Node const& a, Node const& b) { return a.score < b.score; });
+            std::sort(m_next.begin(), m_next.end(),
+                [](Node const& a, Node const& b) {
+                    return a.score < b.score;
+                });
 
-                if (m_next.size() > m_config.beamWidth)
-                    m_next.resize(m_config.beamWidth);
+            if (m_next.size() > m_config.beamWidth)
+                m_next.resize(m_config.beamWidth);
 
-                m_beam = std::move(m_next);
-            }
-
+            m_beam = std::move(m_next);
             m_next.clear();
             m_beamIndex = 0;
             ++m_frame;
 
-            if (m_frame > m_config.windowEnd) {
-                finish(playLayer, false, "No solution found in selected window");
+            if (m_status.nodesGenerated >= m_config.maxNodes) {
+                finish(playLayer, false, "Search node limit reached");
                 break;
             }
 
-            m_status.message = "Searching frame " + std::to_string(m_frame);
+            m_status.message =
+                "Mutating macro inputs, generation " + std::to_string(m_frame);
         }
 
-        expand(playLayer, m_beam[m_beamIndex++]);
+        if (m_beamIndex < m_beam.size())
+            expand(playLayer, m_beam[m_beamIndex++]);
 
         m_status.beamSize = static_cast<int>(m_beam.size());
         m_status.nextSize = static_cast<int>(m_next.size());
@@ -565,26 +636,15 @@ void AlignmentSolver::buildPlayback() {
     bool held = m_start.held();
 
     for (TimedAction const& action : m_solution) {
-        if (action.type == ActionType::Replay) {
-            for (MacroInput const& input : m_macro) {
-                if (input.frame == action.frame &&
-                    input.button == 1 && !input.player2) {
-                    m_playback[action.frame].push_back(input.down);
-                    held = input.down;
-                }
-            }
-            continue;
-        }
-
         std::vector<bool> events;
         bool nextHeld = held;
         int downCount = 0;
 
-        if (plan(action.type, held, events, nextHeld, downCount)) {
-            auto& frameEvents = m_playback[action.frame];
-            frameEvents.insert(frameEvents.end(), events.begin(), events.end());
-        }
+        if (!plan(action.type, held, events, nextHeld, downCount))
+            continue;
 
+        auto& frameEvents = m_playback[action.frame];
+        frameEvents.insert(frameEvents.end(), events.begin(), events.end());
         held = nextHeld;
     }
 }
@@ -667,6 +727,7 @@ void AlignmentSolver::clear() {
     m_pending.clear();
     m_solution.clear();
     m_playback.clear();
+    m_seenCandidates.clear();
     m_status = SolverStatus{};
 }
 
