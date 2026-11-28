@@ -163,7 +163,7 @@ int AlignmentSolver::rel(PlayLayer* playLayer) const {
     if (!playLayer || !m_start.valid())
         return -1;
 
-    return static_cast<int>(playLayer->m_gameState.m_currentProgress) - m_start.progress();
+    return m_simulationFrame;
 }
 
 bool AlignmentSolver::step(PlayLayer* playLayer, std::vector<bool> const& events) {
@@ -207,23 +207,15 @@ bool AlignmentSolver::step(PlayLayer* playLayer, std::vector<bool> const& events
 
         int after = static_cast<int>(playLayer->m_gameState.m_currentProgress);
 
-        if (!m_died && after == before) {
-            for (int i = 0;
-                 i < 8 && after == before && !m_died;
-                 ++i) {
-                playLayer->update(dt / 4.0f);
-                after = static_cast<int>(playLayer->m_gameState.m_currentProgress);
-            }
-        }
-
         m_status.lastProgressBefore = before;
         m_status.lastProgressAfter = after;
         m_status.progress = after;
-        m_status.relativeProgress = rel(playLayer);
 
-        if (m_died || after < before)
+        if (m_died)
             return false;
 
+        ++m_simulationFrame;
+        m_status.relativeProgress = m_simulationFrame;
         return true;
     }
     catch (...) {
@@ -267,6 +259,7 @@ bool AlignmentSolver::setStart(PlayLayer* playLayer) {
     m_status = SolverStatus{};
     m_status.message = m_start.valid() ? "Start state captured" : "Start capture failed";
     m_status.progress = playLayer->m_gameState.m_currentProgress;
+    m_simulationFrame = 0;
     m_status.relativeProgress = 0;
 
     log::info("[Align] Set start: progress={}, valid={}",
@@ -311,6 +304,7 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_next.clear();
     m_beamIndex = 0;
     m_frame = config.windowStart;
+    m_simulationFrame = 0;
     m_preparing = true;
     m_autoPlay = false;
     m_frozen = true;
@@ -370,6 +364,8 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
             log::warn("[Align] Candidate snapshot restore failed: frame={}", m_frame);
             continue;
         }
+
+        m_simulationFrame = m_frame;
 
         ++m_status.iterations;
         ++m_status.nodesGenerated;
@@ -516,8 +512,10 @@ void AlignmentSolver::finish(PlayLayer* playLayer, bool solved, std::string mess
     m_next.clear();
     m_beamIndex = 0;
 
-    if (playLayer && m_start.valid())
+    if (playLayer && m_start.valid()) {
         m_start.restore(playLayer);
+        m_simulationFrame = 0;
+    }
 
     m_preparing = false;
 }
@@ -551,6 +549,7 @@ void AlignmentSolver::startAutoPlay(PlayLayer* playLayer) {
     if (!m_start.restore(playLayer))
         return;
 
+    m_simulationFrame = 0;
     m_lastAutoProgress = -1;
     m_autoPlay = true;
     m_frozen = false;
@@ -583,10 +582,16 @@ void AlignmentSolver::autoPlayInject(PlayLayer* playLayer) {
         playLayer->queueButton(1, down, false, 0.0);
 }
 
+void AlignmentSolver::onGameUpdate() {
+    if (m_autoPlay && !m_stepping)
+        ++m_simulationFrame;
+}
+
 void AlignmentSolver::clear() {
     m_autoPlay = false;
     m_preparing = false;
     m_stepping = false;
+    m_simulationFrame = 0;
     m_frozen = false;
     m_died = true;
 
