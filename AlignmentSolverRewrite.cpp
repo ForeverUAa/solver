@@ -323,6 +323,7 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_tickLogged = false;
     m_autoPlay = false;
     m_frozen = true;
+    playLayer->setVisible(false);
     m_status.running = true;
     m_status.frozen = true;
     m_status.preparing = true;
@@ -346,43 +347,6 @@ std::string AlignmentSolver::candidateKey(Node const& candidate) const {
     }
 
     return key.str();
-}
-
-bool AlignmentSolver::evaluateCandidate(PlayLayer* playLayer, Node& candidate) {
-    if (!playLayer || !m_start.restore(playLayer))
-        return false;
-
-    m_simulationFrame = 0;
-    size_t actionIndex = 0;
-    static std::vector<bool> const noEvents;
-
-    while (m_simulationFrame < m_config.evalFrame) {
-        int frame = m_simulationFrame;
-        std::vector<bool> events;
-
-        while (actionIndex < candidate.actions.size() &&
-               candidate.actions[actionIndex].frame == frame) {
-            TimedAction const& action = candidate.actions[actionIndex];
-
-            if (action.type != ActionType::Press &&
-                action.type != ActionType::Release)
-                return false;
-
-            events.push_back(action.type == ActionType::Press);
-            ++actionIndex;
-        }
-
-        if (!step(playLayer, events.empty() ? noEvents : events, false))
-            return false;
-    }
-
-    PlayerObject* player = playLayer->m_player1;
-
-    if (m_target.usePlayer2 && playLayer->m_gameState.m_isDualMode)
-        player = playLayer->m_player2;
-
-    candidate.score = m_target.score(player);
-    return std::isfinite(candidate.score);
 }
 
 void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
@@ -492,26 +456,7 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
 
         ++m_status.iterations;
         ++m_status.nodesGenerated;
-
-        if (!evaluateCandidate(playLayer, candidate)) {
-            log::debug("[Align] Random candidate rejected: changes={} generation={}",
-                changed, m_frame);
-            continue;
-        }
-
-        ++m_status.survivingBranches;
-
-        if (candidate.score < m_status.bestScore)
-            m_status.bestScore = candidate.score;
-
-        if (candidate.score <= 0.0) {
-            m_pending = candidate.actions;
-            m_status.solved = true;
-            finish(playLayer, true, "Solution found");
-            return;
-        }
-
-        m_next.push_back(std::move(candidate));
+        m_candidates.push_back(std::move(candidate));
     }
 }
 
@@ -525,18 +470,21 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
     }
 
     auto start = std::chrono::steady_clock::now();
-
     auto budgetExpired = [&]() {
         return std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start
         ).count() >= std::max(0.0, budgetMilliseconds);
     };
 
+    // Keep each game update bounded. A candidate is replayed over many
+    // updates instead of simulating an entire macro in one blocking call.
+    static constexpr int maxSimulationStepsPerTick = 2;
+    int simulationSteps = 0;
+
     if (m_preparing) {
         m_status.message = "Preparing original macro candidate";
 
         Node root;
-
         for (MacroInput const& input : m_macro) {
             if (input.button != 1 || input.player2 ||
                 input.frame < m_config.windowStart ||
@@ -554,41 +502,63 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                 return a.frame < b.frame;
             });
 
-        // An empty window is valid: the search can synthesize its first
-        // P1 click rather than requiring an existing macro event.
         m_seenCandidates.insert(candidateKey(root));
         ++m_status.nodesGenerated;
         ++m_status.iterations;
+        m_candidates.push_back(std::move(root));
 
-        log::info("[Align] Evaluating root candidate: actions={}, evalFrame={}",
-            root.actions.size(), m_config.evalFrame);
+        log::info("[Align] Queued root candidate; evalFrame={}",
+            m_config.evalFrame);
 
-        if (!evaluateCandidate(playLayer, root)) {
-            log::error("[Align] Root candidate replay failed at relative frame {}",
-                m_simulationFrame);
-            finish(playLayer, false, "Original macro replay failed; check the log for the failing frame");
-            return;
-        }
-
-        log::info("[Align] Root candidate evaluated: score={}", root.score);
-
-        m_status.bestScore = root.score;
-
-        if (root.score <= 0.0) {
-            m_pending = root.actions;
-            finish(playLayer, true, "Original macro already satisfies the target");
-            return;
-        }
-
-        m_beam.push_back(std::move(root));
         m_preparing = false;
         m_status.preparing = false;
-        m_status.message = "Randomized multi-input search";
+        m_status.message = "Evaluating candidates";
     }
 
     while (m_status.running && !budgetExpired()) {
-        if (m_beamIndex >= m_beam.size()) {
-            if (m_next.empty()) {
+        if (!m_evaluating) {
+            if (!m_candidates.empty()) {
+                m_candidate = std::move(m_candidates.back());
+                m_candidates.pop_back();
+
+                if (!m_start.restore(playLayer)) {
+                    finish(playLayer, false, "Could not restore start checkpoint");
+                    break;
+                }
+
+                m_simulationFrame = 0;
+                m_candidateActionIndex = 0;
+                m_evaluating = true;
+                m_status.message = "Simulating candidate";
+            }
+            else if (m_beamIndex < m_beam.size()) {
+                expand(playLayer, m_beam[m_beamIndex++]);
+                continue;
+            }
+            else if (!m_next.empty()) {
+                std::sort(m_next.begin(), m_next.end(),
+                    [](Node const& a, Node const& b) {
+                        return a.score < b.score;
+                    });
+
+                if (m_next.size() > m_config.beamWidth)
+                    m_next.resize(m_config.beamWidth);
+
+                m_beam = std::move(m_next);
+                m_next.clear();
+                m_beamIndex = 0;
+                ++m_frame;
+
+                if (m_status.nodesGenerated >= m_config.maxNodes) {
+                    finish(playLayer, false, "Search node limit reached");
+                    break;
+                }
+
+                m_status.message =
+                    "Mutating macro inputs, generation " + std::to_string(m_frame);
+                continue;
+            }
+            else {
                 finish(
                     playLayer,
                     false,
@@ -598,43 +568,88 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                 );
                 break;
             }
+        }
 
-            std::sort(m_next.begin(), m_next.end(),
-                [](Node const& a, Node const& b) {
-                    return a.score < b.score;
-                });
+        if (!m_evaluating)
+            continue;
 
-            if (m_next.size() > m_config.beamWidth)
-                m_next.resize(m_config.beamWidth);
+        if (m_simulationFrame < m_config.evalFrame) {
+            int frame = m_simulationFrame;
+            std::vector<bool> events;
 
-            m_beam = std::move(m_next);
-            m_next.clear();
-            m_beamIndex = 0;
-            ++m_frame;
+            while (m_candidateActionIndex < m_candidate.actions.size() &&
+                   m_candidate.actions[m_candidateActionIndex].frame == frame) {
+                TimedAction const& action =
+                    m_candidate.actions[m_candidateActionIndex];
 
-            if (m_status.nodesGenerated >= m_config.maxNodes) {
-                finish(playLayer, false, "Search node limit reached");
+                if (action.type != ActionType::Press &&
+                    action.type != ActionType::Release) {
+                    m_evaluating = false;
+                    log::debug("[Align] Candidate rejected: unsupported action");
+                    break;
+                }
+
+                events.push_back(action.type == ActionType::Press);
+                ++m_candidateActionIndex;
+            }
+
+            if (!m_evaluating)
+                continue;
+
+            if (!step(playLayer, events, false)) {
+                m_evaluating = false;
+                m_status.died = m_died;
+                log::debug("[Align] Candidate replay failed at frame {}",
+                    m_simulationFrame);
+                continue;
+            }
+
+            ++simulationSteps;
+            if (simulationSteps >= maxSimulationStepsPerTick)
+                break;
+        }
+
+        if (m_evaluating && m_simulationFrame >= m_config.evalFrame) {
+            PlayerObject* player = playLayer->m_player1;
+            if (m_target.usePlayer2 && playLayer->m_gameState.m_isDualMode)
+                player = playLayer->m_player2;
+
+            m_candidate.score = m_target.score(player);
+            m_evaluating = false;
+
+            if (!std::isfinite(m_candidate.score)) {
+                log::debug("[Align] Candidate rejected: non-finite score");
+                continue;
+            }
+
+            ++m_status.survivingBranches;
+            if (m_candidate.score < m_status.bestScore)
+                m_status.bestScore = m_candidate.score;
+
+            if (m_candidate.score <= 0.0) {
+                m_pending = m_candidate.actions;
+                finish(playLayer, true, "Solution found");
                 break;
             }
 
-            m_status.message =
-                "Mutating macro inputs, generation " + std::to_string(m_frame);
+            m_next.push_back(std::move(m_candidate));
         }
-
-        if (m_beamIndex < m_beam.size())
-            expand(playLayer, m_beam[m_beamIndex++]);
 
         m_status.beamSize = static_cast<int>(m_beam.size());
         m_status.nextSize = static_cast<int>(m_next.size());
         m_status.beamIndex = static_cast<int>(m_beamIndex);
         m_status.currentFrame = m_frame;
         m_status.progress = playLayer->m_gameState.m_currentProgress;
-        m_status.relativeProgress = rel(playLayer);
+        m_status.relativeProgress = m_simulationFrame;
         m_status.elapsedSeconds = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - m_startedAt
         ).count();
+
+        if (simulationSteps >= maxSimulationStepsPerTick)
+            break;
     }
 }
+
 
 void AlignmentSolver::finish(PlayLayer* playLayer, bool solved, std::string message) {
     m_status.running = false;
@@ -649,11 +664,15 @@ void AlignmentSolver::finish(PlayLayer* playLayer, bool solved, std::string mess
 
     m_beam.clear();
     m_next.clear();
+    m_candidates.clear();
+    m_evaluating = false;
+    m_candidateActionIndex = 0;
     m_beamIndex = 0;
 
     if (playLayer && m_start.valid()) {
         m_start.restore(playLayer);
         m_simulationFrame = 0;
+        playLayer->setVisible(true);
     }
 
     m_preparing = false;
@@ -758,8 +777,14 @@ void AlignmentSolver::clear() {
     m_died = true;
 
     m_start.release();
+    if (auto* playLayer = PlayLayer::get())
+        playLayer->setVisible(true);
+
     m_beam.clear();
     m_next.clear();
+    m_candidates.clear();
+    m_evaluating = false;
+    m_candidateActionIndex = 0;
     m_pending.clear();
     m_solution.clear();
     m_playback.clear();
