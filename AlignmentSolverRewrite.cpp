@@ -376,6 +376,19 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
         m_config.windowStart, m_config.windowEnd
     );
 
+    // Collect generated pairs once. Their shared ID lets us refine both
+    // edges together without breaking the press/release relationship.
+    std::vector<int> generatedPairs;
+    for (TimedAction const& action : node.actions) {
+        if (!action.generated || action.generatedPair <= 0)
+            continue;
+
+        if (std::find(generatedPairs.begin(), generatedPairs.end(),
+                      action.generatedPair) == generatedPairs.end()) {
+            generatedPairs.push_back(action.generatedPair);
+        }
+    }
+
     for (int attempt = 0; attempt < candidatesPerParent; ++attempt) {
         if (m_status.nodesGenerated >= m_config.maxNodes)
             return;
@@ -386,14 +399,162 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
         bool changed = false;
         int operation = operationPick(m_rng);
 
-        // Keep the search moving even when the macro has no editable inputs.
         bool canAddClick = candidate.addedClicks < m_config.maxClicks &&
                            windowSpan >= 1;
-        if (candidate.actions.empty())
-            operation = 0;
 
-        // 30%: add a new press/release pair at independently selected frames.
-        if ((operation < 30 || candidate.actions.empty()) && canAddClick) {
+        // 45%: refine one existing event by a small number of frames.
+        // This is the main exploitation path for already-promising candidates.
+        if (operation < 45 && !candidate.actions.empty()) {
+            std::uniform_int_distribution<size_t> indexPick(
+                0, candidate.actions.size() - 1
+            );
+            size_t index = indexPick(m_rng);
+
+            int oldFrame = candidate.actions[index].frame;
+            std::uniform_int_distribution<int> offsetPick(-3, 3);
+            int offset = offsetPick(m_rng);
+            if (offset == 0)
+                offset = (m_rng() & 1u) ? 1 : -1;
+
+            int newFrame = std::clamp(
+                oldFrame + offset,
+                m_config.windowStart,
+                m_config.windowEnd
+            );
+
+            if (newFrame == oldFrame) {
+                if (oldFrame < m_config.windowEnd)
+                    ++newFrame;
+                else if (oldFrame > m_config.windowStart)
+                    --newFrame;
+            }
+
+            if (newFrame != oldFrame) {
+                candidate.actions[index].frame = newFrame;
+                changed = true;
+            }
+        }
+        // 20%: shift a generated press/release pair together. This explores
+        // nearby timings while preserving the duration of the click.
+        else if (operation < 65 && !generatedPairs.empty()) {
+            std::uniform_int_distribution<size_t> pairPick(
+                0, generatedPairs.size() - 1
+            );
+            int pair = generatedPairs[pairPick(m_rng)];
+
+            size_t pressIndex = candidate.actions.size();
+            size_t releaseIndex = candidate.actions.size();
+
+            for (size_t i = 0; i < candidate.actions.size(); ++i) {
+                TimedAction const& action = candidate.actions[i];
+                if (action.generatedPair != pair)
+                    continue;
+
+                if (action.type == ActionType::Press)
+                    pressIndex = i;
+                else if (action.type == ActionType::Release)
+                    releaseIndex = i;
+            }
+
+            if (pressIndex < candidate.actions.size() &&
+                releaseIndex < candidate.actions.size()) {
+                int pressFrame = candidate.actions[pressIndex].frame;
+                int releaseFrame = candidate.actions[releaseIndex].frame;
+
+                int minShift = m_config.windowStart - pressFrame;
+                int maxShift = m_config.windowEnd - releaseFrame;
+
+                if (minShift <= maxShift && minShift != maxShift) {
+                    std::uniform_int_distribution<int> shiftPick(-3, 3);
+                    int shift = shiftPick(m_rng);
+                    if (shift == 0)
+                        shift = (m_rng() & 1u) ? 1 : -1;
+
+                    shift = std::clamp(shift, minShift, maxShift);
+
+                    if (shift != 0) {
+                        candidate.actions[pressIndex].frame += shift;
+                        candidate.actions[releaseIndex].frame += shift;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        // 15%: change the duration of an existing generated click while
+        // keeping its press strictly before its release.
+        else if (operation < 80 && !generatedPairs.empty()) {
+            std::uniform_int_distribution<size_t> pairPick(
+                0, generatedPairs.size() - 1
+            );
+            int pair = generatedPairs[pairPick(m_rng)];
+
+            size_t pressIndex = candidate.actions.size();
+            size_t releaseIndex = candidate.actions.size();
+
+            for (size_t i = 0; i < candidate.actions.size(); ++i) {
+                TimedAction const& action = candidate.actions[i];
+                if (action.generatedPair != pair)
+                    continue;
+
+                if (action.type == ActionType::Press)
+                    pressIndex = i;
+                else if (action.type == ActionType::Release)
+                    releaseIndex = i;
+            }
+
+            if (pressIndex < candidate.actions.size() &&
+                releaseIndex < candidate.actions.size()) {
+                int pressFrame = candidate.actions[pressIndex].frame;
+                int releaseFrame = candidate.actions[releaseIndex].frame;
+
+                std::uniform_int_distribution<int> durationOffset(-2, 2);
+                int offset = durationOffset(m_rng);
+                if (offset == 0)
+                    offset = (m_rng() & 1u) ? 1 : -1;
+
+                if (m_rng() & 1u) {
+                    int nextPress = std::clamp(
+                        pressFrame + offset,
+                        m_config.windowStart,
+                        releaseFrame - 1
+                    );
+                    changed = nextPress != pressFrame;
+                    candidate.actions[pressIndex].frame = nextPress;
+                }
+                else {
+                    int nextRelease = std::clamp(
+                        releaseFrame + offset,
+                        pressFrame + 1,
+                        m_config.windowEnd
+                    );
+                    changed = nextRelease != releaseFrame;
+                    candidate.actions[releaseIndex].frame = nextRelease;
+                }
+            }
+        }
+        // 10%: larger timing jump for escaping a local optimum.
+        else if (operation < 90 && !candidate.actions.empty()) {
+            std::uniform_int_distribution<size_t> indexPick(
+                0, candidate.actions.size() - 1
+            );
+            size_t index = indexPick(m_rng);
+            int oldFrame = candidate.actions[index].frame;
+            int newFrame = framePick(m_rng);
+
+            if (newFrame == oldFrame) {
+                if (newFrame < m_config.windowEnd)
+                    ++newFrame;
+                else if (newFrame > m_config.windowStart)
+                    --newFrame;
+            }
+
+            if (newFrame != oldFrame) {
+                candidate.actions[index].frame = newFrame;
+                changed = true;
+            }
+        }
+        // 7%: introduce a new click pair to explore a different action pattern.
+        else if (canAddClick) {
             std::uniform_int_distribution<int> pressPick(
                 m_config.windowStart, m_config.windowEnd - 1
             );
@@ -414,100 +575,26 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
             ++candidate.addedClicks;
             changed = true;
         }
-        // 15%: remove one previously generated click pair so the search can
-        // back out of over-clicking instead of only accumulating inputs.
-        else if (operation < 45 && candidate.addedClicks > 0) {
-            std::vector<int> generatedPairs;
-            for (TimedAction const& action : candidate.actions) {
-                if (!action.generated || action.generatedPair <= 0)
-                    continue;
-
-                if (std::find(generatedPairs.begin(), generatedPairs.end(),
-                              action.generatedPair) == generatedPairs.end()) {
-                    generatedPairs.push_back(action.generatedPair);
-                }
-            }
-
-            if (!generatedPairs.empty()) {
-                std::uniform_int_distribution<size_t> pairPick(
-                    0, generatedPairs.size() - 1
-                );
-                int pair = generatedPairs[pairPick(m_rng)];
-
-                candidate.actions.erase(
-                    std::remove_if(
-                        candidate.actions.begin(),
-                        candidate.actions.end(),
-                        [pair](TimedAction const& action) {
-                            return action.generatedPair == pair;
-                        }
-                    ),
-                    candidate.actions.end()
-                );
-
-                --candidate.addedClicks;
-                changed = true;
-            }
-        }
-        // Remaining operations perturb existing events. Most changes are
-        // local, with occasional full-window jumps to escape local plateaus.
-        else if (!candidate.actions.empty()) {
-            int maximumChanges = static_cast<int>(
-                std::min<size_t>(4, candidate.actions.size())
+        // 3%: remove a generated pair so the search can simplify a candidate.
+        else if (!generatedPairs.empty() && candidate.addedClicks > 0) {
+            std::uniform_int_distribution<size_t> pairPick(
+                0, generatedPairs.size() - 1
             );
-            std::uniform_int_distribution<int> changeCountPick(1, maximumChanges);
-            int changeCount = changeCountPick(m_rng);
-            std::vector<bool> selected(candidate.actions.size(), false);
+            int pair = generatedPairs[pairPick(m_rng)];
 
-            std::normal_distribution<double> localOffset(
-                0.0, std::max(1.0, static_cast<double>(windowSpan) * 0.12)
+            candidate.actions.erase(
+                std::remove_if(
+                    candidate.actions.begin(),
+                    candidate.actions.end(),
+                    [pair](TimedAction const& action) {
+                        return action.generatedPair == pair;
+                    }
+                ),
+                candidate.actions.end()
             );
 
-            for (int i = 0; i < changeCount * 8 && changeCount > 0; ++i) {
-                std::uniform_int_distribution<size_t> indexPick(
-                    0, candidate.actions.size() - 1
-                );
-                size_t index = indexPick(m_rng);
-
-                if (selected[index])
-                    continue;
-                selected[index] = true;
-
-                int oldFrame = candidate.actions[index].frame;
-                int newFrame = oldFrame;
-
-                if (operation >= 85) {
-                    newFrame = framePick(m_rng);
-                }
-                else {
-                    int offset = static_cast<int>(std::round(localOffset(m_rng)));
-                    if (offset == 0)
-                        offset = (m_rng() & 1u) ? 1 : -1;
-                    newFrame = oldFrame + offset;
-                }
-
-                int lowerFrame = index > 0
-                    ? candidate.actions[index - 1].frame
-                    : m_config.windowStart;
-                int upperFrame = index + 1 < candidate.actions.size()
-                    ? candidate.actions[index + 1].frame
-                    : m_config.windowEnd;
-
-                newFrame = std::clamp(newFrame, lowerFrame, upperFrame);
-
-                if (newFrame == oldFrame) {
-                    if (oldFrame < upperFrame)
-                        ++newFrame;
-                    else if (oldFrame > lowerFrame)
-                        --newFrame;
-                }
-
-                if (newFrame == oldFrame)
-                    continue;
-
-                candidate.actions[index].frame = newFrame;
-                changed = true;
-            }
+            --candidate.addedClicks;
+            changed = true;
         }
 
         if (!changed)
