@@ -317,11 +317,16 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
 
     m_config = config;
     m_target = target;
+
+    std::stable_sort(m_macro.begin(), m_macro.end(),
+        [](MacroInput const& a, MacroInput const& b) {
+            return a.frame < b.frame;
+        });
+
     m_windowStartHeld = m_start.held();
     for (MacroInput const& input : m_macro) {
-        if (input.frame >= m_config.windowStart)
-            break;
-        if (input.button == 1 && !input.player2)
+        if (input.frame < m_config.windowStart &&
+            input.button == 1 && !input.player2)
             m_windowStartHeld = input.down;
     }
 
