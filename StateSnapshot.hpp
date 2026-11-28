@@ -56,6 +56,7 @@ private:
     uint64_t m_randomSeed = 0;
     uint64_t m_replayRandSeed = 0;
     mutable bool m_restoreMismatchLogged = false;
+    mutable bool m_restoreChecked = false;
 };
 
 } // namespace align

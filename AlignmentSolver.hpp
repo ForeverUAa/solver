@@ -165,6 +165,7 @@ private:
     std::vector<Node> m_beam;
     std::vector<Node> m_next;
     std::vector<Node> m_candidates;
+    std::vector<bool> m_eventBuffer;
     Node m_candidate;
     size_t m_candidateActionIndex = 0;
     bool m_evaluating = false;

@@ -8,6 +8,7 @@
 #include <limits>
 #include <regex>
 #include <sstream>
+#include <unordered_map>
 
 using namespace geode::prelude;
 
@@ -318,6 +319,20 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_evaluating = false;
     m_candidateActionIndex = 0;
     m_seenCandidates.clear();
+
+    size_t branchCapacity = m_config.beamWidth;
+    if (branchCapacity <= std::numeric_limits<size_t>::max() / 24)
+        branchCapacity *= 24;
+    else
+        branchCapacity = m_config.maxNodes;
+    branchCapacity = std::min(branchCapacity, m_config.maxNodes);
+
+    m_candidates.reserve(branchCapacity);
+    m_next.reserve(branchCapacity);
+    m_seenCandidates.reserve(branchCapacity * 2);
+    m_eventBuffer.clear();
+    m_eventBuffer.reserve(8);
+
     m_beamIndex = 0;
     m_nextGeneratedPair = 1;
     m_frame = 0;
@@ -355,13 +370,15 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
 }
 
 std::string AlignmentSolver::candidateKey(Node const& candidate) const {
-    std::ostringstream key;
+    std::string key;
+    key.reserve(candidate.actions.size() * (sizeof(int) + 1));
 
     for (TimedAction const& action : candidate.actions) {
-        key << action.frame << ':' << static_cast<int>(action.type) << ';';
+        key.append(reinterpret_cast<char const*>(&action.frame), sizeof(action.frame));
+        key.push_back(static_cast<char>(action.type));
     }
 
-    return key.str();
+    return key;
 }
 
 void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
@@ -687,7 +704,7 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
 
     // Batch substantially more simulation frames per host update. The
     // wall-clock budget below still bounds the amount of work per update.
-    static constexpr int maxSimulationStepsPerTick = 64;
+    static constexpr int maxSimulationStepsPerTick = 256;
     int simulationSteps = 0;
 
     if (m_preparing) {
@@ -759,6 +776,31 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                 // Without this, a good candidate can vanish just because all
                 // of its newly generated children score worse.
                 std::unordered_set<std::string> selectedKeys;
+                selectedKeys.reserve(m_config.beamWidth * 2);
+
+                // Diversity only rejects candidates with the same action count
+                // and action-type sequence. Index those shapes so unrelated
+                // candidates skip the full timing-distance comparison.
+                auto actionShape = [](Node const& node) {
+                    uint64_t hash = 1469598103934665603ull;
+                    hash ^= static_cast<uint64_t>(node.actions.size());
+                    hash *= 1099511628211ull;
+
+                    for (TimedAction const& action : node.actions) {
+                        hash ^= static_cast<uint8_t>(action.type);
+                        hash *= 1099511628211ull;
+                    }
+
+                    return hash;
+                };
+
+                std::unordered_map<uint64_t, std::vector<size_t>> selectedByShape;
+                selectedByShape.reserve(m_config.beamWidth);
+
+                auto rememberSelectedShape = [&](size_t index) {
+                    selectedByShape[actionShape(selected[index])].push_back(index);
+                };
+
                 size_t eliteCount = std::min(
                     m_beam.size(),
                     std::max<size_t>(1, m_config.beamWidth / 8)
@@ -771,30 +813,39 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                         continue;
 
                     selected.push_back(m_beam[i]);
+                    rememberSelectedShape(selected.size() - 1);
                 }
 
                 auto sufficientlyDifferent = [&](Node const& candidate) {
-                    for (Node const& kept : selected) {
-                        double distance = std::abs(
-                            static_cast<double>(candidate.actions.size()) -
-                            static_cast<double>(kept.actions.size())
-                        ) * 2.0;
+                    auto found = selectedByShape.find(actionShape(candidate));
+                    if (found == selectedByShape.end())
+                        return true;
 
-                        size_t shared = std::min(
-                            candidate.actions.size(), kept.actions.size()
-                        );
+                    for (size_t index : found->second) {
+                        Node const& kept = selected[index];
 
-                        for (size_t i = 0; i < shared; ++i) {
+                        // Verify exact shape in the unlikely event of a hash collision.
+                        if (candidate.actions.size() != kept.actions.size())
+                            continue;
+
+                        bool sameShape = true;
+                        for (size_t i = 0; i < candidate.actions.size(); ++i) {
                             if (candidate.actions[i].type != kept.actions[i].type) {
-                                distance += 2.0;
+                                sameShape = false;
+                                break;
                             }
-                            else {
-                                distance += std::min(
-                                    std::abs(candidate.actions[i].frame -
-                                             kept.actions[i].frame) / 4.0,
-                                    1.0
-                                );
-                            }
+                        }
+
+                        if (!sameShape)
+                            continue;
+
+                        double distance = 0.0;
+                        for (size_t i = 0; i < candidate.actions.size(); ++i) {
+                            distance += std::min(
+                                std::abs(candidate.actions[i].frame -
+                                         kept.actions[i].frame) / 4.0,
+                                1.0
+                            );
                         }
 
                         if (distance < 1.0)
@@ -815,6 +866,7 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                         }
 
                         selected.push_back(std::move(m_next[i]));
+                        rememberSelectedShape(selected.size() - 1);
                         chosen[i] = true;
                     }
                 }
@@ -829,6 +881,7 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                             continue;
 
                         selected.push_back(std::move(m_next[i]));
+                        rememberSelectedShape(selected.size() - 1);
                     }
                 }
 
@@ -882,7 +935,7 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
 
         if (m_simulationFrame < m_config.evalFrame) {
             int frame = m_simulationFrame;
-            std::vector<bool> events;
+            m_eventBuffer.clear();
 
             while (m_candidateActionIndex < m_candidate.actions.size() &&
                    m_candidate.actions[m_candidateActionIndex].frame == frame) {
@@ -896,14 +949,14 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                     break;
                 }
 
-                events.push_back(action.type == ActionType::Press);
+                m_eventBuffer.push_back(action.type == ActionType::Press);
                 ++m_candidateActionIndex;
             }
 
             if (!m_evaluating)
                 continue;
 
-            if (!step(playLayer, events, false)) {
+            if (!step(playLayer, m_eventBuffer, false)) {
                 m_evaluating = false;
                 m_status.died = m_died;
                 log::debug("[Align] Candidate replay failed at frame {}",

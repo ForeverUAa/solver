@@ -92,7 +92,7 @@ class $modify(AlignGJBGL, GJBaseGameLayer) {
             if (solver.frozen() && !solver.isStepping()) {
                 // Run solver work on every game update. The black overlay hides
                 // the level, so spend a larger per-update budget on candidate replay.
-                solver.tick(play, 8.0);
+                solver.tick(play, 24.0);
                 return;
             }
         }

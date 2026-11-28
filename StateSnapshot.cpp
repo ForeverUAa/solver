@@ -148,46 +148,53 @@ bool StateSnapshot::restore(PlayLayer* playLayer) const {
     playLayer->m_randomSeed = m_randomSeed;
     playLayer->m_replayRandSeed = m_replayRandSeed;
 
-    std::string mismatch;
-    if (!matchesCheckpointState(playLayer->m_player1, m_player1, mismatch) &&
-        !m_restoreMismatchLogged) {
-        log::warn(
-            "[Align] Native checkpoint P1 mismatch at progress {}: {} "
-            "(expected {}, {}, rot {}, vy {}; got {}, {}, rot {}, vy {}). "
-            "Keeping native restored state.",
-            m_progress,
-            mismatch,
-            m_player1.pos.x, m_player1.pos.y,
-            m_player1.rotation, m_player1.yVelocity,
-            playLayer->m_player1->getPositionX(),
-            playLayer->m_player1->getPositionY(),
-            playLayer->m_player1->getRotation(),
-            playLayer->m_player1->m_yVelocity
-        );
-        m_restoreMismatchLogged = true;
-    }
+    if (m_dual &&
+        (!playLayer->m_gameState.m_isDualMode || !playLayer->m_player2))
+        return false;
 
-    if (m_dual) {
-        if (!playLayer->m_gameState.m_isDualMode || !playLayer->m_player2)
-            return false;
+    // This checkpoint is immutable. Verify the expensive field-by-field
+    // parity once; every candidate restores this same captured checkpoint.
+    if (!m_restoreChecked) {
+        m_restoreChecked = true;
 
-        mismatch.clear();
-        if (!matchesCheckpointState(playLayer->m_player2, m_player2, mismatch) &&
+        std::string mismatch;
+        if (!matchesCheckpointState(playLayer->m_player1, m_player1, mismatch) &&
             !m_restoreMismatchLogged) {
             log::warn(
-                "[Align] Native checkpoint P2 mismatch at progress {}: {} "
+                "[Align] Native checkpoint P1 mismatch at progress {}: {} "
                 "(expected {}, {}, rot {}, vy {}; got {}, {}, rot {}, vy {}). "
                 "Keeping native restored state.",
                 m_progress,
                 mismatch,
-                m_player2.pos.x, m_player2.pos.y,
-                m_player2.rotation, m_player2.yVelocity,
-                playLayer->m_player2->getPositionX(),
-                playLayer->m_player2->getPositionY(),
-                playLayer->m_player2->getRotation(),
-                playLayer->m_player2->m_yVelocity
+                m_player1.pos.x, m_player1.pos.y,
+                m_player1.rotation, m_player1.yVelocity,
+                playLayer->m_player1->getPositionX(),
+                playLayer->m_player1->getPositionY(),
+                playLayer->m_player1->getRotation(),
+                playLayer->m_player1->m_yVelocity
             );
             m_restoreMismatchLogged = true;
+        }
+
+        if (m_dual) {
+            mismatch.clear();
+            if (!matchesCheckpointState(playLayer->m_player2, m_player2, mismatch) &&
+                !m_restoreMismatchLogged) {
+                log::warn(
+                    "[Align] Native checkpoint P2 mismatch at progress {}: {} "
+                    "(expected {}, {}, rot {}, vy {}; got {}, {}, rot {}, vy {}). "
+                    "Keeping native restored state.",
+                    m_progress,
+                    mismatch,
+                    m_player2.pos.x, m_player2.pos.y,
+                    m_player2.rotation, m_player2.yVelocity,
+                    playLayer->m_player2->getPositionX(),
+                    playLayer->m_player2->getPositionY(),
+                    playLayer->m_player2->getRotation(),
+                    playLayer->m_player2->m_yVelocity
+                );
+                m_restoreMismatchLogged = true;
+            }
         }
     }
 
