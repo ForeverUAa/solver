@@ -389,8 +389,9 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
         if (m_blackout) {
             auto size = CCDirector::get()->getWinSize();
             m_blackout->setContentSize(size);
+            m_blackout->setAnchorPoint({0.f, 0.f});
             m_blackout->setPosition({0.f, 0.f});
-            scene->addChild(m_blackout, 9999);
+            scene->addChild(m_blackout, std::numeric_limits<int>::max());
         }
     }
     m_status.running = true;
