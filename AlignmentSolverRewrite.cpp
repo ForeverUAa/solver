@@ -329,14 +329,8 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_status.currentFrame = 0;
     m_startedAt = std::chrono::steady_clock::now();
 
-    if (!m_start.restore(playLayer)) {
-        m_status.running = false;
-        m_status.preparing = false;
-        m_status.message = "Could not restore start state";
-        m_frozen = false;
-        return false;
-    }
-
+    // Restore inside tick(), not in the UI callback. This avoids loading
+    // the same checkpoint twice before the first simulation update.
     log::info("[Align] Begin search: start={} end={} eval={}",
         config.windowStart, config.windowEnd, config.evalFrame);
 
@@ -524,6 +518,12 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
     if (!m_status.running || !playLayer)
         return;
 
+    static bool loggedFirstTick = false;
+    if (!loggedFirstTick) {
+        log::info("[Align] Solver tick entered; preparing candidate replay");
+        loggedFirstTick = true;
+    }
+
     auto start = std::chrono::steady_clock::now();
 
     auto budgetExpired = [&]() {
@@ -560,10 +560,17 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
         ++m_status.nodesGenerated;
         ++m_status.iterations;
 
+        log::info("[Align] Evaluating root candidate: actions={}, evalFrame={}",
+            root.actions.size(), m_config.evalFrame);
+
         if (!evaluateCandidate(playLayer, root)) {
-            finish(playLayer, false, "Original macro could not be replayed from the start state");
+            log::error("[Align] Root candidate replay failed at relative frame {}",
+                m_simulationFrame);
+            finish(playLayer, false, "Original macro replay failed; check the log for the failing frame");
             return;
         }
+
+        log::info("[Align] Root candidate evaluated: score={}", root.score);
 
         m_status.bestScore = root.score;
 
