@@ -26,6 +26,7 @@ char const* actionName(ActionType action) {
         case ActionType::Swift: return "Swift";
         case ActionType::Unswift: return "Unswift";
         case ActionType::Double: return "Double";
+        case ActionType::Replay: return "Replay";
     }
     return "Unknown";
 }
@@ -166,7 +167,8 @@ int AlignmentSolver::rel(PlayLayer* playLayer) const {
     return m_simulationFrame;
 }
 
-bool AlignmentSolver::step(PlayLayer* playLayer, std::vector<bool> const& events) {
+bool AlignmentSolver::step(PlayLayer* playLayer, std::vector<bool> const& events,
+                           bool replayMacroButton) {
     if (!playLayer || m_config.tps <= 0)
         return false;
 
@@ -181,25 +183,35 @@ bool AlignmentSolver::step(PlayLayer* playLayer, std::vector<bool> const& events
     try {
         int relativeBefore = rel(playLayer);
 
+        int queuedEvents = 0;
+
         if (relativeBefore >= 0) {
             for (MacroInput const& macroInput : m_macro) {
+                bool isSearchButton =
+                    macroInput.button == 1 && !macroInput.player2;
+                bool outsideWindow =
+                    relativeBefore < m_config.windowStart ||
+                    relativeBefore > m_config.windowEnd;
+
                 if (macroInput.frame == relativeBefore &&
-                    (relativeBefore < m_config.windowStart ||
-                     relativeBefore > m_config.windowEnd)) {
+                    (outsideWindow || !isSearchButton || replayMacroButton)) {
                     playLayer->queueButton(
                         macroInput.button,
                         macroInput.down,
                         macroInput.player2,
                         0.0
                     );
+                    ++queuedEvents;
                 }
             }
         }
 
-        for (bool down : events)
+        for (bool down : events) {
             playLayer->queueButton(1, down, false, 0.0);
+            ++queuedEvents;
+        }
 
-        m_status.lastStepQueuedEvents = static_cast<int>(events.size());
+        m_status.lastStepQueuedEvents = queuedEvents;
         int before = static_cast<int>(playLayer->m_gameState.m_currentProgress);
 
         float dt = 1.0f / static_cast<float>(m_config.tps);
@@ -332,6 +344,7 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
 void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
     static ActionType const actions[] = {
         ActionType::None,
+        ActionType::Replay,
         ActionType::Press,
         ActionType::Release,
         ActionType::Swift,
@@ -339,7 +352,17 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
         ActionType::Double
     };
 
+    bool hasReplayInput = std::any_of(
+        m_macro.begin(), m_macro.end(),
+        [&](MacroInput const& input) {
+            return input.frame == m_frame &&
+                   input.button == 1 && !input.player2;
+        }
+    );
+
     for (ActionType action : actions) {
+        if (action == ActionType::Replay && !hasReplayInput)
+            continue;
         if (action == ActionType::Swift && !m_config.allowSwift)
             continue;
         if (action == ActionType::Unswift && !m_config.allowUnswift)
@@ -355,8 +378,21 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
         bool nextHeld = node.held;
         int downCount = 0;
 
-        if (!plan(action, node.held, events, nextHeld, downCount))
+        if (action == ActionType::Replay) {
+            for (MacroInput const& input : m_macro) {
+                if (input.frame == m_frame &&
+                    input.button == 1 && !input.player2) {
+                    events.push_back(input.down);
+                    nextHeld = input.down;
+                    if (input.down)
+                        ++downCount;
+                }
+            }
+        }
+        else if (!plan(action, node.held, events, nextHeld, downCount)) {
             continue;
+        }
+
         if (node.clicks + downCount > m_config.maxClicks)
             continue;
 
@@ -370,7 +406,7 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
         ++m_status.iterations;
         ++m_status.nodesGenerated;
 
-        if (!step(playLayer, events)) {
+        if (!step(playLayer, events, action == ActionType::Replay)) {
             log::warn("[Align] Candidate step failed: action={} frame={}",
                 actionName(action), m_frame);
             continue;
@@ -528,15 +564,39 @@ void AlignmentSolver::stop(PlayLayer* playLayer, std::string message) {
 void AlignmentSolver::buildPlayback() {
     m_playback.clear();
 
+    for (MacroInput const& input : m_macro) {
+        bool isSearchButton =
+            input.button == 1 && !input.player2;
+        bool outsideWindow =
+            input.frame < m_config.windowStart ||
+            input.frame > m_config.windowEnd;
+
+        if (outsideWindow || !isSearchButton)
+            m_playback[input.frame].push_back(input.down);
+    }
+
     bool held = m_start.held();
 
     for (TimedAction const& action : m_solution) {
+        if (action.type == ActionType::Replay) {
+            for (MacroInput const& input : m_macro) {
+                if (input.frame == action.frame &&
+                    input.button == 1 && !input.player2) {
+                    m_playback[action.frame].push_back(input.down);
+                    held = input.down;
+                }
+            }
+            continue;
+        }
+
         std::vector<bool> events;
         bool nextHeld = held;
         int downCount = 0;
 
-        if (plan(action.type, held, events, nextHeld, downCount))
-            m_playback[action.frame] = events;
+        if (plan(action.type, held, events, nextHeld, downCount)) {
+            auto& frameEvents = m_playback[action.frame];
+            frameEvents.insert(frameEvents.end(), events.begin(), events.end());
+        }
 
         held = nextHeld;
     }
@@ -577,6 +637,20 @@ void AlignmentSolver::autoPlayInject(PlayLayer* playLayer) {
     auto found = m_playback.find(relative);
     if (found == m_playback.end())
         return;
+
+    for (MacroInput const& input : m_macro) {
+        bool isSearchButton =
+            input.button == 1 && !input.player2;
+        bool outsideWindow =
+            relative < m_config.windowStart ||
+            relative > m_config.windowEnd;
+
+        if (input.frame == relative && (outsideWindow || !isSearchButton)) {
+            playLayer->queueButton(
+                input.button, input.down, input.player2, 0.0
+            );
+        }
+    }
 
     for (bool down : found->second)
         playLayer->queueButton(1, down, false, 0.0);
@@ -625,14 +699,6 @@ std::string AlignmentSolver::macroText() const {
     std::ostringstream output;
 
     output << "# Alignment Solver | relative frames | tps " << m_config.tps << "\n";
-
-    for (MacroInput const& macroInput : m_macro) {
-        if (macroInput.frame < m_config.windowStart ||
-            macroInput.frame > m_config.windowEnd) {
-            output << macroInput.frame << " " << macroInput.button << " "
-                   << (macroInput.down ? "down" : "up") << "\n";
-        }
-    }
 
     for (auto const& [frame, events] : m_playback) {
         for (bool down : events) {
