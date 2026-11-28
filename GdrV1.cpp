@@ -208,7 +208,7 @@ bool parseJsonBool(std::string const& object, char const* key, bool& out) {
 }
 
 bool parseJsonString(std::string const& object, char const* key, std::string& out) {
-    std::regex pattern(std::string("\"") + key + R"("\s*:\s*"((?:\\.|[^"\\])*)")",
+    std::regex pattern(std::string("\"") + key + R"REGEX("\s*:\s*"((?:\\.|[^"\\])*)")REGEX",
         std::regex::icase);
     std::smatch match;
     if (!std::regex_search(object, match, pattern)) return false;
