@@ -488,9 +488,9 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
         ).count() >= std::max(0.0, budgetMilliseconds);
     };
 
-    // Keep each game update bounded. A candidate is replayed over many
-    // updates instead of simulating an entire macro in one blocking call.
-    static constexpr int maxSimulationStepsPerTick = 2;
+    // Batch substantially more simulation frames per host update. The
+    // wall-clock budget below still bounds the amount of work per update.
+    static constexpr int maxSimulationStepsPerTick = 64;
     int simulationSteps = 0;
 
     if (m_preparing) {
