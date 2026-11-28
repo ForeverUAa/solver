@@ -185,16 +185,18 @@ bool AlignmentSolver::step(PlayLayer* playLayer, std::vector<bool> const& events
 
         int queuedEvents = 0;
 
-        if (relativeBefore >= 0) {
-            for (MacroInput const& macroInput : m_macro) {
+        if (relativeBefore >= 0 &&
+            static_cast<size_t>(relativeBefore) < m_macroByFrame.size()) {
+            bool outsideWindow =
+                relativeBefore < m_config.windowStart ||
+                relativeBefore > m_config.windowEnd;
+
+            for (MacroInput const& macroInput :
+                 m_macroByFrame[static_cast<size_t>(relativeBefore)]) {
                 bool isSearchButton =
                     macroInput.button == 1 && !macroInput.player2;
-                bool outsideWindow =
-                    relativeBefore < m_config.windowStart ||
-                    relativeBefore > m_config.windowEnd;
 
-                if (macroInput.frame == relativeBefore &&
-                    (outsideWindow || !isSearchButton || replayMacroButton)) {
+                if (outsideWindow || !isSearchButton || replayMacroButton) {
                     playLayer->queueButton(
                         macroInput.button,
                         macroInput.down,
@@ -309,6 +311,17 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
 
     m_config = config;
     m_target = target;
+
+    // step() runs once per simulated frame for every candidate. Index macro
+    // events by frame once instead of scanning the entire macro on every step.
+    m_macroByFrame.clear();
+    m_macroByFrame.resize(static_cast<size_t>(m_config.evalFrame) + 1);
+    for (MacroInput const& input : m_macro) {
+        if (input.frame < 0 ||
+            static_cast<size_t>(input.frame) >= m_macroByFrame.size())
+            continue;
+        m_macroByFrame[static_cast<size_t>(input.frame)].push_back(input);
+    }
 
     m_solution.clear();
     m_pending.clear();
