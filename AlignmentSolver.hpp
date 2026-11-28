@@ -123,7 +123,7 @@ public:
 
 private:
     struct Node {
-        double score = std::numeric_limits<double>::infinity();
+        double score = 1e18;
         std::vector<TimedAction> actions;
     };
 
