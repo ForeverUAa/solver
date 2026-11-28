@@ -173,7 +173,6 @@ bool AlignmentSolver::step(PlayLayer* playLayer, std::vector<bool> const& events
         return false;
 
     m_stepping = true;
-    m_died = false;
 
     struct SteppingGuard {
         bool& value;
@@ -541,6 +540,7 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
 
                 m_simulationFrame = 0;
                 m_candidateActionIndex = 0;
+                m_died = false;
                 m_evaluating = true;
                 m_status.message = "Simulating candidate";
             }
