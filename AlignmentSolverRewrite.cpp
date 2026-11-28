@@ -327,6 +327,16 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_autoPlay = false;
     m_frozen = true;
     playLayer->setVisible(false);
+
+    if (auto* scene = CCDirector::get()->getRunningScene()) {
+        m_blackout = cocos2d::CCLayerColor::create({0, 0, 0, 255});
+        if (m_blackout) {
+            auto size = CCDirector::get()->getWinSize();
+            m_blackout->setContentSize(size);
+            m_blackout->setPosition({0.f, 0.f});
+            scene->addChild(m_blackout, 9999);
+        }
+    }
     m_status.running = true;
     m_status.frozen = true;
     m_status.preparing = true;
@@ -681,6 +691,11 @@ void AlignmentSolver::finish(PlayLayer* playLayer, bool solved, std::string mess
     if (playLayer)
         playLayer->setVisible(true);
 
+    if (m_blackout) {
+        m_blackout->removeFromParentAndCleanup(true);
+        m_blackout = nullptr;
+    }
+
     m_preparing = false;
 
     // A failed or manually stopped search must release the gameplay freeze.
@@ -786,6 +801,10 @@ void AlignmentSolver::clear() {
     m_died = true;
 
     m_start.release();
+    if (m_blackout) {
+        m_blackout->removeFromParentAndCleanup(true);
+        m_blackout = nullptr;
+    }
     if (auto* playLayer = PlayLayer::get())
         playLayer->setVisible(true);
 
