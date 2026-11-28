@@ -56,8 +56,14 @@ public:
 
     bool varintInt(int& out) {
         std::uint64_t value = 0;
-        if (!varint(value) || value > 0x7fffffff) return fail();
-        out = static_cast<int>(value);
+        if (!varint(value)) return false;
+
+        // GDR serializes signed integers through its integral varint writer.
+        // Negative 32-bit values therefore arrive sign-extended to 64 bits.
+        if (value > 0x7fffffffULL && value < 0xffffffff80000000ULL)
+            return fail();
+
+        out = static_cast<std::int32_t>(static_cast<std::uint32_t>(value));
         return true;
     }
 
@@ -187,8 +193,8 @@ bool readGdr2File(std::string const& path, GdrReplay& replay, std::string& error
         return false;
     }
 
-    if (deathCount > cursor.remaining() + 1) {
-        error = "GDR2 death count exceeds file size";
+    if (deathCount > 10000000) {
+        error = "GDR2 death count is unreasonably large";
         return false;
     }
 
@@ -203,8 +209,8 @@ bool readGdr2File(std::string const& path, GdrReplay& replay, std::string& error
     }
 
     if (!cursor.varint(inputCount) || inputCount > 10000000 ||
-        !cursor.varint(p1InputCount)) {
-        error = "GDR2 input count/header truncated";
+        !cursor.varint(p1InputCount) || p1InputCount > inputCount) {
+        error = "GDR2 input count/header is invalid or truncated";
         return false;
     }
 
@@ -219,10 +225,15 @@ bool readGdr2File(std::string const& path, GdrReplay& replay, std::string& error
             return false;
         }
 
+        std::uint64_t frame = previousFrame +
+            (platformer ? (packed >> 3) : (packed >> 1));
+        if (frame > std::numeric_limits<std::uint32_t>::max()) {
+            error = "GDR2 input frame exceeds the supported range";
+            return false;
+        }
+
         GdrInput input;
-        input.frame = static_cast<std::uint32_t>(
-            previousFrame + (platformer ? (packed >> 3) : (packed >> 1))
-        );
+        input.frame = static_cast<std::uint32_t>(frame);
         input.button = platformer
             ? static_cast<std::uint8_t>((packed >> 1) & 3u)
             : 1u;
@@ -249,8 +260,8 @@ bool readGdr2File(std::string const& path, GdrReplay& replay, std::string& error
             return a.frame < b.frame;
         });
 
-    if (replay.inputs.size() != inputCount) {
-        error = "GDR2 input count mismatch";
+    if (cursor.remaining() != 0) {
+        error = "GDR2 file has unexpected trailing data";
         return false;
     }
 

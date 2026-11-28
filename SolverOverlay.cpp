@@ -913,7 +913,7 @@ void SolverOverlay::onLoadMacro(CCObject*) {
                 .filters = {
                     geode::utils::file::FilePickOptions::Filter {
                         "Replay and Macro Files",
-                        {"*.gdr2", "*.gdr", "*.echo", "*.ech", "*.txt", "*.json", "*.replay", "*"}
+                        {"*.gdr2", "*.gdr", "*.gdr.json", "*.echo", "*.ech", "*.txt", "*.json", "*.replay", "*"}
                     }
                 }
             }

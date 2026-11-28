@@ -743,8 +743,10 @@ bool AlignmentSolver::loadMacro(std::filesystem::path const& path) {
     m_macroPath = path;
 
     std::ifstream file(path, std::ios::binary);
-    if (!file)
+    if (!file) {
+        m_status.message = "Could not open macro file: " + path.filename().string();
         return false;
+    }
 
     std::string content(
         (std::istreambuf_iterator<char>(file)),
@@ -758,9 +760,24 @@ bool AlignmentSolver::loadMacro(std::filesystem::path const& path) {
         return true;
     }
 
-    if (path.extension().string() == ".gdr" ||
-        path.extension().string() == ".gdr2" ||
-        (content.size() >= 3 && content.compare(0, 3, "GDR", 3) == 0)) {
+    std::string extension = path.extension().string();
+    std::string filename = path.filename().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::transform(filename.begin(), filename.end(), filename.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    auto first = std::find_if(content.begin(), content.end(),
+        [](unsigned char c) { return !std::isspace(c); });
+    bool isGdrJson = filename.size() >= 9 &&
+        filename.compare(filename.size() - 9, 9, ".gdr.json") == 0;
+    bool isGdr = extension == ".gdr" || extension == ".gdr2" ||
+        isGdrJson ||
+        (content.size() >= 3 && content.compare(0, 3, "GDR", 3) == 0) ||
+        (extension == ".json" && first != content.end() && *first == '{' &&
+         content.find("\\"inputs\\"") != std::string::npos);
+
+    if (isGdr) {
         GdrReplay replay;
         std::string error;
 
