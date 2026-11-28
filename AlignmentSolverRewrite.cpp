@@ -755,6 +755,24 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                 selected.reserve(m_config.beamWidth);
                 std::vector<bool> chosen(m_next.size(), false);
 
+                // Elitism: keep the strongest parents alive across generations.
+                // Without this, a good candidate can vanish just because all
+                // of its newly generated children score worse.
+                std::unordered_set<std::string> selectedKeys;
+                size_t eliteCount = std::min(
+                    m_beam.size(),
+                    std::max<size_t>(1, m_config.beamWidth / 8)
+                );
+
+                for (size_t i = 0; i < eliteCount &&
+                     selected.size() < m_config.beamWidth; ++i) {
+                    std::string key = candidateKey(m_beam[i]);
+                    if (!selectedKeys.insert(key).second)
+                        continue;
+
+                    selected.push_back(m_beam[i]);
+                }
+
                 auto sufficientlyDifferent = [&](Node const& candidate) {
                     for (Node const& kept : selected) {
                         double distance = std::abs(
@@ -790,6 +808,12 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                 for (size_t i = 0; i < m_next.size() &&
                      selected.size() < m_config.beamWidth; ++i) {
                     if (sufficientlyDifferent(m_next[i])) {
+                        std::string key = candidateKey(m_next[i]);
+                        if (!selectedKeys.insert(key).second) {
+                            chosen[i] = true;
+                            continue;
+                        }
+
                         selected.push_back(std::move(m_next[i]));
                         chosen[i] = true;
                     }
@@ -799,17 +823,23 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                 // beam slots with the next-best candidates.
                 for (size_t i = 0; i < m_next.size() &&
                      selected.size() < m_config.beamWidth; ++i) {
-                    if (!chosen[i])
+                    if (!chosen[i]) {
+                        std::string key = candidateKey(m_next[i]);
+                        if (!selectedKeys.insert(key).second)
+                            continue;
+
                         selected.push_back(std::move(m_next[i]));
+                    }
                 }
 
                 log::info(
                     "[Align] Generation {} complete: generationBest={}, globalBest={}, "
-                    "beam={}, nodesGenerated={}, duplicates={}, acceptedMutations={}",
+                    "beam={}, elites={}, nodesGenerated={}, duplicates={}, acceptedMutations={}",
                     m_frame,
                     m_status.generationBestScore,
                     m_status.bestScore,
                     selected.size(),
+                    eliteCount,
                     m_status.nodesGenerated,
                     m_status.duplicateCandidates,
                     m_status.mutationsAccepted
