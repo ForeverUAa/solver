@@ -382,7 +382,6 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
             for (MacroInput const& input : m_macro) {
                 if (input.frame == m_frame &&
                     input.button == 1 && !input.player2) {
-                    events.push_back(input.down);
                     nextHeld = input.down;
                     if (input.down)
                         ++downCount;
@@ -564,17 +563,6 @@ void AlignmentSolver::stop(PlayLayer* playLayer, std::string message) {
 void AlignmentSolver::buildPlayback() {
     m_playback.clear();
 
-    for (MacroInput const& input : m_macro) {
-        bool isSearchButton =
-            input.button == 1 && !input.player2;
-        bool outsideWindow =
-            input.frame < m_config.windowStart ||
-            input.frame > m_config.windowEnd;
-
-        if (outsideWindow || !isSearchButton)
-            m_playback[input.frame].push_back(input.down);
-    }
-
     bool held = m_start.held();
 
     for (TimedAction const& action : m_solution) {
@@ -635,8 +623,6 @@ void AlignmentSolver::autoPlayInject(PlayLayer* playLayer) {
     m_lastAutoProgress = relative;
 
     auto found = m_playback.find(relative);
-    if (found == m_playback.end())
-        return;
 
     for (MacroInput const& input : m_macro) {
         bool isSearchButton =
@@ -652,8 +638,10 @@ void AlignmentSolver::autoPlayInject(PlayLayer* playLayer) {
         }
     }
 
-    for (bool down : found->second)
-        playLayer->queueButton(1, down, false, 0.0);
+    if (found != m_playback.end()) {
+        for (bool down : found->second)
+            playLayer->queueButton(1, down, false, 0.0);
+    }
 }
 
 void AlignmentSolver::onGameUpdate() {
@@ -700,6 +688,20 @@ std::string AlignmentSolver::macroText() const {
 
     output << "# Alignment Solver | relative frames | tps " << m_config.tps << "\n";
 
+    for (MacroInput const& input : m_macro) {
+        bool isSearchButton =
+            input.button == 1 && !input.player2;
+        bool outsideWindow =
+            input.frame < m_config.windowStart ||
+            input.frame > m_config.windowEnd;
+
+        if (outsideWindow || !isSearchButton) {
+            output << input.frame << " " << input.button << " "
+                   << (input.down ? "down" : "up") << " "
+                   << (input.player2 ? "p2" : "p1") << "\n";
+        }
+    }
+
     for (auto const& [frame, events] : m_playback) {
         for (bool down : events) {
             output << frame << " 1 "
@@ -732,7 +734,9 @@ bool AlignmentSolver::loadMacroText(std::string const& text) {
             continue;
 
         std::string action;
+        std::string player;
         bool down = false;
+        bool player2 = false;
         bool parsed = false;
 
         if (first.find_first_not_of("0123456789") == std::string::npos) {
@@ -756,8 +760,14 @@ bool AlignmentSolver::loadMacroText(std::string const& text) {
             parsed = true;
         }
 
+        if (tokens >> player) {
+            std::transform(player.begin(), player.end(), player.begin(),
+                [](unsigned char c) { return (char)std::tolower(c); });
+            player2 = player == "p2" || player == "2" || player == "true";
+        }
+
         if (parsed && frame >= 0 && button >= 1)
-            m_macro.push_back({frame, button, down, false});
+            m_macro.push_back({frame, button, down, player2});
     }
 
     if (!m_macro.empty()) {
