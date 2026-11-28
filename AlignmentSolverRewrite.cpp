@@ -615,7 +615,7 @@ std::string AlignmentSolver::describe() const {
 
     std::ostringstream output;
     for (TimedAction const& action : m_solution) {
-        output << "Frame " << (m_start.progress() + action.frame)
+        output << "Frame " << action.frame
                << ": " << actionName(action.type) << "\n";
     }
     return output.str();
@@ -624,21 +624,19 @@ std::string AlignmentSolver::describe() const {
 std::string AlignmentSolver::macroText() const {
     std::ostringstream output;
 
-    output << "# Alignment Solver | start step " << m_start.progress()
-           << " | tps " << m_config.tps << "\n";
+    output << "# Alignment Solver | relative frames | tps " << m_config.tps << "\n";
 
     for (MacroInput const& macroInput : m_macro) {
         if (macroInput.frame < m_config.windowStart ||
             macroInput.frame > m_config.windowEnd) {
-            output << (m_start.progress() + macroInput.frame)
-                   << " " << macroInput.button << " "
+            output << macroInput.frame << " " << macroInput.button << " "
                    << (macroInput.down ? "down" : "up") << "\n";
         }
     }
 
     for (auto const& [frame, events] : m_playback) {
         for (bool down : events) {
-            output << (m_start.progress() + frame) << " 1 "
+            output << frame << " 1 "
                    << (down ? "down" : "up") << "\n";
         }
     }
