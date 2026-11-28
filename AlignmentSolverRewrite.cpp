@@ -92,12 +92,18 @@ double Target::score(PlayerObject* player) const {
         double low = wrapAngle(rotation.lo);
         double high = wrapAngle(rotation.hi);
 
-        if (std::abs(wrapAngle(high - low)) < 360.0 && !rotation.contains(value)) {
+        double rawWidth = rotation.hi - rotation.lo;
+        double arcWidth = std::abs(wrapAngle(high - low));
+        bool inside = low <= high
+            ? value >= low && value <= high
+            : value >= low || value <= high;
+
+        if (std::abs(rawWidth) < 360.0 && !inside) {
             double distance = std::min(
                 std::abs(wrapAngle(value - low)),
                 std::abs(wrapAngle(value - high))
             );
-            result += std::log1p(distance / std::max(std::abs(wrapAngle(high - low)), 1e-3));
+            result += std::log1p(distance / std::max(arcWidth, 1e-3));
         }
     }
 
@@ -311,6 +317,19 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
 
     m_config = config;
     m_target = target;
+    m_windowStartHeld = m_start.held();
+    for (MacroInput const& input : m_macro) {
+        if (input.frame >= m_config.windowStart)
+            break;
+        if (input.button == 1 && !input.player2)
+            m_windowStartHeld = input.down;
+    }
+
+    if (m_config.randomSeed == 0)
+        m_config.randomSeed = std::random_device{}();
+    m_rng.seed(m_config.randomSeed);
+    m_status.randomSeed = m_config.randomSeed;
+    log::info("[Align] Random seed: {}", m_config.randomSeed);
 
     // GDR frames are relative to the recording timeline. Keep fixed macro
     // inputs after the search window in the replay, and evaluate only after
@@ -371,6 +390,9 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_eventBuffer.reserve(8);
 
     m_beamIndex = 0;
+    m_expandAttempt = 0;
+    m_hasExpandingNode = false;
+    m_expandingNode = Node{};
     m_nextGeneratedPair = 1;
     m_stagnantGenerations = 0;
     m_status.stagnantGenerations = 0;
@@ -445,7 +467,7 @@ std::string AlignmentSolver::candidateKey(Node const& candidate) const {
 }
 
 bool AlignmentSolver::validCandidate(Node const& candidate) const {
-    bool held = m_start.held();
+    bool held = m_windowStartHeld;
 
     std::unordered_map<int, int> pairPress;
     std::unordered_map<int, int> pairRelease;
@@ -499,9 +521,14 @@ bool AlignmentSolver::validCandidate(Node const& candidate) const {
     return true;
 }
 
-void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
+bool AlignmentSolver::expand(
+    PlayLayer* playLayer,
+    Node const& node,
+    int& attempt,
+    std::chrono::steady_clock::time_point deadline
+) {
     if (m_status.nodesGenerated >= m_config.maxNodes)
-        return;
+        return true;
 
     static constexpr int candidatesPerParent = 24;
 
@@ -526,9 +553,11 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
             generatedPairs.push_back(action.generatedPair);
     }
 
-    for (int attempt = 0; attempt < candidatesPerParent; ++attempt) {
+    for (; attempt < candidatesPerParent; ++attempt) {
         if (m_status.nodesGenerated >= m_config.maxNodes)
-            return;
+            return true;
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
 
         ++m_status.mutationsAttempted;
 
@@ -831,6 +860,8 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
         ++m_status.mutationsAccepted;
         m_candidates.push_back(std::move(candidate));
     }
+
+    return true;
 }
 
 void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
@@ -843,10 +874,13 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
     }
 
     auto start = std::chrono::steady_clock::now();
+    auto deadline = start + std::chrono::duration_cast<
+        std::chrono::steady_clock::duration
+    >(std::chrono::duration<double, std::milli>(
+        std::max(0.0, budgetMilliseconds)
+    ));
     auto budgetExpired = [&]() {
-        return std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - start
-        ).count() >= std::max(0.0, budgetMilliseconds);
+        return std::chrono::steady_clock::now() >= deadline;
     };
 
     // Batch substantially more simulation frames per host update. The
@@ -874,6 +908,11 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
             [](TimedAction const& a, TimedAction const& b) {
                 return a.frame < b.frame;
             });
+
+        if (!validCandidate(root)) {
+            finish(playLayer, false, "Macro has an invalid press/release sequence");
+            break;
+        }
 
         m_seenCandidates.insert(candidateKey(root));
         ++m_status.nodesGenerated;
@@ -905,8 +944,20 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                 m_evaluating = true;
                 m_status.message = "Simulating candidate";
             }
-            else if (m_beamIndex < m_beam.size()) {
-                expand(playLayer, m_beam[m_beamIndex++]);
+            else if (m_hasExpandingNode || m_beamIndex < m_beam.size()) {
+                if (!m_hasExpandingNode) {
+                    m_expandingNode = m_beam[m_beamIndex++];
+                    m_expandAttempt = 0;
+                    m_hasExpandingNode = true;
+                }
+
+                if (expand(playLayer, m_expandingNode, m_expandAttempt, deadline)) {
+                    m_hasExpandingNode = false;
+                    m_expandAttempt = 0;
+                }
+                else {
+                    break;
+                }
                 continue;
             }
             else if (!m_next.empty()) {
@@ -1256,6 +1307,9 @@ void AlignmentSolver::finish(PlayLayer* playLayer, bool solved, std::string mess
     m_evaluating = false;
     m_candidateActionIndex = 0;
     m_beamIndex = 0;
+    m_expandAttempt = 0;
+    m_hasExpandingNode = false;
+    m_expandingNode = Node{};
 
     if (playLayer && m_start.valid()) {
         m_start.restore(playLayer);
@@ -1409,28 +1463,32 @@ std::string AlignmentSolver::describe() const {
 
 std::string AlignmentSolver::macroText() const {
     std::ostringstream output;
-
-    output << "# Alignment Solver | relative frames | tps " << m_config.tps << "\n";
+    std::vector<MacroInput> timeline;
+    timeline.reserve(m_macro.size() + m_solution.size());
 
     for (MacroInput const& input : m_macro) {
-        bool isSearchButton =
-            input.button == 1 && !input.player2;
-        bool outsideWindow =
-            input.frame < m_config.windowStart ||
-            input.frame > m_config.windowEnd;
-
-        if (outsideWindow || !isSearchButton) {
-            output << input.frame << " " << input.button << " "
-                   << (input.down ? "down" : "up") << " "
-                   << (input.player2 ? "p2" : "p1") << "\n";
-        }
+        bool isSearchButton = input.button == 1 && !input.player2;
+        bool outsideWindow = input.frame < m_config.windowStart ||
+                             input.frame > m_config.windowEnd;
+        if (outsideWindow || !isSearchButton)
+            timeline.push_back(input);
     }
 
     for (auto const& [frame, events] : m_playback) {
-        for (bool down : events) {
-            output << frame << " 1 "
-                   << (down ? "down" : "up") << "\n";
-        }
+        for (bool down : events)
+            timeline.push_back({frame, 1, down, false});
+    }
+
+    std::stable_sort(timeline.begin(), timeline.end(),
+        [](MacroInput const& a, MacroInput const& b) {
+            return a.frame < b.frame;
+        });
+
+    output << "# Alignment Solver | relative frames | tps " << m_config.tps << "\n";
+    for (MacroInput const& input : timeline) {
+        output << input.frame << " " << input.button << " "
+               << (input.down ? "down" : "up") << " "
+               << (input.player2 ? "p2" : "p1") << "\n";
     }
 
     return output.str();
