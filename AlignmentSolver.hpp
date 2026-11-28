@@ -139,7 +139,6 @@ private:
     bool project(PlayLayer* playLayer, double& score);
     void finish(PlayLayer* playLayer, bool solved, std::string message);
     void expand(PlayLayer* playLayer, Node const& node);
-    bool evaluateCandidate(PlayLayer* playLayer, Node& candidate);
     std::string candidateKey(Node const& candidate) const;
     void buildPlayback();
 
@@ -151,6 +150,10 @@ private:
 
     std::vector<Node> m_beam;
     std::vector<Node> m_next;
+    std::vector<Node> m_candidates;
+    Node m_candidate;
+    size_t m_candidateActionIndex = 0;
+    bool m_evaluating = false;
     std::unordered_set<std::string> m_seenCandidates;
     std::mt19937 m_rng{std::random_device{}()};
     size_t m_beamIndex = 0;
