@@ -315,6 +315,9 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_playback.clear();
     m_beam.clear();
     m_next.clear();
+    m_candidates.clear();
+    m_evaluating = false;
+    m_candidateActionIndex = 0;
     m_seenCandidates.clear();
     m_beamIndex = 0;
     m_frame = 0;
@@ -672,8 +675,10 @@ void AlignmentSolver::finish(PlayLayer* playLayer, bool solved, std::string mess
     if (playLayer && m_start.valid()) {
         m_start.restore(playLayer);
         m_simulationFrame = 0;
-        playLayer->setVisible(true);
     }
+
+    if (playLayer)
+        playLayer->setVisible(true);
 
     m_preparing = false;
 
@@ -691,6 +696,8 @@ void AlignmentSolver::stop(PlayLayer* playLayer, std::string message) {
     else {
         m_frozen = false;
         m_status.frozen = false;
+        if (playLayer)
+            playLayer->setVisible(true);
     }
 }
 
@@ -719,6 +726,7 @@ void AlignmentSolver::startAutoPlay(PlayLayer* playLayer) {
     m_lastAutoProgress = -1;
     m_autoPlay = true;
     m_frozen = false;
+    m_status.frozen = false;
 }
 
 void AlignmentSolver::autoPlayInject(PlayLayer* playLayer) {
