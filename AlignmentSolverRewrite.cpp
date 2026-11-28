@@ -416,10 +416,31 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
             if (offset == 0)
                 offset = (m_rng() & 1u) ? 1 : -1;
 
+            int lowerFrame = m_config.windowStart;
+            int upperFrame = m_config.windowEnd;
+
+            TimedAction const& selectedAction = candidate.actions[index];
+            if (selectedAction.generated && selectedAction.generatedPair > 0) {
+                for (size_t i = 0; i < candidate.actions.size(); ++i) {
+                    if (i == index ||
+                        candidate.actions[i].generatedPair != selectedAction.generatedPair)
+                        continue;
+
+                    int pairedFrame = candidate.actions[i].frame;
+                    if (selectedAction.type == ActionType::Press)
+                        upperFrame = std::min(upperFrame, pairedFrame - 1);
+                    else if (selectedAction.type == ActionType::Release)
+                        lowerFrame = std::max(lowerFrame, pairedFrame + 1);
+                }
+            }
+
+            if (lowerFrame > upperFrame)
+                continue;
+
             int newFrame = std::clamp(
                 oldFrame + offset,
-                m_config.windowStart,
-                m_config.windowEnd
+                lowerFrame,
+                upperFrame
             );
 
             if (newFrame == oldFrame) {
@@ -460,6 +481,9 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
                 releaseIndex < candidate.actions.size()) {
                 int pressFrame = candidate.actions[pressIndex].frame;
                 int releaseFrame = candidate.actions[releaseIndex].frame;
+
+                if (pressFrame >= releaseFrame)
+                    continue;
 
                 int minShift = m_config.windowStart - pressFrame;
                 int maxShift = m_config.windowEnd - releaseFrame;
@@ -506,6 +530,9 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
                 releaseIndex < candidate.actions.size()) {
                 int pressFrame = candidate.actions[pressIndex].frame;
                 int releaseFrame = candidate.actions[releaseIndex].frame;
+
+                if (pressFrame >= releaseFrame)
+                    continue;
 
                 std::uniform_int_distribution<int> durationOffset(-2, 2);
                 int offset = durationOffset(m_rng);
