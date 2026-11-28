@@ -775,7 +775,7 @@ bool AlignmentSolver::loadMacro(std::filesystem::path const& path) {
         isGdrJson ||
         (content.size() >= 3 && content.compare(0, 3, "GDR", 3) == 0) ||
         (extension == ".json" && first != content.end() && *first == '{' &&
-         content.find("\\"inputs\\"") != std::string::npos);
+         content.find("\"inputs\"") != std::string::npos);
 
     if (isGdr) {
         GdrReplay replay;
