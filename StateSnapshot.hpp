@@ -46,7 +46,6 @@ public:
 
 private:
     static PlayerState grab(PlayerObject* player);
-    static void apply(PlayerObject* player, PlayerState const& state);
 
     geode::Ref<CheckpointObject> m_checkpoint;
     int m_progress = 0;
@@ -56,6 +55,7 @@ private:
     PlayerState m_player2{};
     uint64_t m_randomSeed = 0;
     uint64_t m_replayRandSeed = 0;
+    mutable bool m_restoreMismatchLogged = false;
 };
 
 } // namespace align
