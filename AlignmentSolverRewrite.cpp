@@ -320,6 +320,7 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_frame = 0;
     m_simulationFrame = 0;
     m_preparing = true;
+    m_tickLogged = false;
     m_autoPlay = false;
     m_frozen = true;
     m_status.running = true;
@@ -388,7 +389,7 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
     if (m_status.nodesGenerated >= m_config.maxNodes)
         return;
 
-    static constexpr int candidatesPerParent = 4;
+    static constexpr int candidatesPerParent = 16;
 
     std::vector<double> weights(node.actions.size());
 
@@ -518,10 +519,9 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
     if (!m_status.running || !playLayer)
         return;
 
-    static bool loggedFirstTick = false;
-    if (!loggedFirstTick) {
+    if (!m_tickLogged) {
         log::info("[Align] Solver tick entered; preparing candidate replay");
-        loggedFirstTick = true;
+        m_tickLogged = true;
     }
 
     auto start = std::chrono::steady_clock::now();
@@ -740,6 +740,7 @@ void AlignmentSolver::onGameUpdate() {
 void AlignmentSolver::clear() {
     m_autoPlay = false;
     m_preparing = false;
+    m_tickLogged = false;
     m_stepping = false;
     m_simulationFrame = 0;
     m_frozen = false;
