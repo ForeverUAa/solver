@@ -128,6 +128,8 @@ private:
 } // namespace
 
 bool readGdr2File(std::string const& path, GdrReplay& replay, std::string& error) {
+    replay = GdrReplay{};
+
     std::ifstream file(path, std::ios::binary);
     if (!file) {
         error = "could not open file";
@@ -225,13 +227,13 @@ bool readGdr2File(std::string const& path, GdrReplay& replay, std::string& error
             return false;
         }
 
-        std::uint64_t frame = previousFrame +
-            (platformer ? (packed >> 3) : (packed >> 1));
-        if (frame > std::numeric_limits<std::uint32_t>::max()) {
+        std::uint64_t delta = platformer ? (packed >> 3) : (packed >> 1);
+        if (delta > std::numeric_limits<std::uint32_t>::max() - previousFrame) {
             error = "GDR2 input frame exceeds the supported range";
             return false;
         }
 
+        std::uint64_t frame = previousFrame + delta;
         GdrInput input;
         input.frame = static_cast<std::uint32_t>(frame);
         input.button = platformer
