@@ -605,7 +605,7 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
             }
         }
         // 7%: introduce a new click pair to explore a different action pattern.
-        else if (canAddClick) {
+        else if (operation < 97 && canAddClick) {
             std::uniform_int_distribution<int> pressPick(
                 m_config.windowStart, m_config.windowEnd - 1
             );
