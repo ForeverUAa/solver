@@ -158,6 +158,7 @@ private:
     int m_frame = 0;
     int m_simulationFrame = 0;
     bool m_preparing = false;
+    bool m_tickLogged = false;
     bool m_stepping = false;
     bool m_died = false;
     bool m_frozen = false;
