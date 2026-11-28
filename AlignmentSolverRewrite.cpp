@@ -391,7 +391,7 @@ bool AlignmentSolver::evaluateCandidate(PlayLayer* playLayer, Node& candidate) {
 }
 
 void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
-    if (node.actions.empty() || m_status.nodesGenerated >= m_config.maxNodes)
+    if (m_status.nodesGenerated >= m_config.maxNodes)
         return;
 
     static constexpr int candidatesPerParent = 4;
@@ -413,42 +413,76 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
             return;
 
         Node candidate = node;
-        int maximumChanges = static_cast<int>(
-            std::min<size_t>(4, candidate.actions.size())
-        );
-        std::uniform_int_distribution<int> changeCountPick(1, maximumChanges);
-        int changeCount = changeCountPick(m_rng);
-
-        std::vector<bool> selected(candidate.actions.size(), false);
         int changed = 0;
 
-        for (int i = 0; i < changeCount * 8 && changed < changeCount; ++i) {
-            size_t index = pickInput(m_rng);
-
-            if (selected[index])
-                continue;
-
-            selected[index] = true;
-
-            int oldFrame = candidate.actions[index].frame;
-            int newFrame = framePick(m_rng);
-
-            if (m_config.windowStart == m_config.windowEnd)
-                continue;
-
-            if (newFrame == oldFrame) {
-                if (oldFrame < m_config.windowEnd)
-                    ++newFrame;
-                else
-                    --newFrame;
-            }
-
-            candidate.actions[index].frame = newFrame;
-            ++changed;
+        // If the macro has no P1 inputs in the search window, seed the
+        // search with a newly generated click instead of aborting.
+        bool addClick = candidate.actions.empty();
+        if (!addClick) {
+            std::uniform_int_distribution<int> mutationPick(0, 3);
+            addClick = mutationPick(m_rng) == 0 &&
+                       candidate.addedClicks < m_config.maxClicks;
         }
 
-        if (changed == 0)
-            continue;
+        if (addClick) {
+            if (m_config.windowEnd - m_config.windowStart < 1)
+                continue;
+
+            std::uniform_int_distribution<int> pressPick(
+                m_config.windowStart, m_config.windowEnd - 1
+            );
+            int pressFrame = pressPick(m_rng);
+
+            std::uniform_int_distribution<int> releasePick(
+                pressFrame + 1, m_config.windowEnd
+            );
+            int releaseFrame = releasePick(m_rng);
+
+            candidate.actions.push_back({pressFrame, ActionType::Press});
+            candidate.actions.push_back({releaseFrame, ActionType::Release});
+            ++candidate.addedClicks;
+            changed = 2;
+        }
+        else {
+            int maximumChanges = static_cast<int>(
+                std::min<size_t>(4, candidate.actions.size())
+            );
+            if (maximumChanges == 0)
+                continue;
+
+            std::uniform_int_distribution<int> changeCountPick(1, maximumChanges);
+            int changeCount = changeCountPick(m_rng);
+
+            std::vector<bool> selected(candidate.actions.size(), false);
+
+            for (int i = 0; i < changeCount * 8 && changed < changeCount; ++i) {
+                size_t index = pickInput(m_rng);
+
+                if (selected[index])
+                    continue;
+
+                selected[index] = true;
+
+                int oldFrame = candidate.actions[index].frame;
+                int newFrame = framePick(m_rng);
+
+                if (m_config.windowStart == m_config.windowEnd)
+                    continue;
+
+                if (newFrame == oldFrame) {
+                    if (oldFrame < m_config.windowEnd)
+                        ++newFrame;
+                    else
+                        --newFrame;
+                }
+
+                candidate.actions[index].frame = newFrame;
+                ++changed;
+            }
+
+            if (changed == 0)
+                continue;
+        }
 
         std::stable_sort(candidate.actions.begin(), candidate.actions.end(),
             [](TimedAction const& a, TimedAction const& b) {
@@ -519,11 +553,8 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                 return a.frame < b.frame;
             });
 
-        if (root.actions.empty()) {
-            finish(playLayer, false, "No P1 inputs found inside the search window");
-            return;
-        }
-
+        // An empty window is valid: the search can synthesize its first
+        // P1 click rather than requiring an existing macro event.
         m_seenCandidates.insert(candidateKey(root));
         ++m_status.nodesGenerated;
         ++m_status.iterations;
