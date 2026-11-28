@@ -657,11 +657,22 @@ void AlignmentSolver::finish(PlayLayer* playLayer, bool solved, std::string mess
     }
 
     m_preparing = false;
+
+    // A failed or manually stopped search must release the gameplay freeze.
+    // A solved search stays frozen until the user explicitly presses Play.
+    if (!solved) {
+        m_frozen = false;
+        m_status.frozen = false;
+    }
 }
 
 void AlignmentSolver::stop(PlayLayer* playLayer, std::string message) {
     if (m_status.running)
         finish(playLayer, false, std::move(message));
+    else {
+        m_frozen = false;
+        m_status.frozen = false;
+    }
 }
 
 void AlignmentSolver::buildPlayback() {
