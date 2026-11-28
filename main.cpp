@@ -73,8 +73,13 @@ class $modify(AlignGJBGL, GJBaseGameLayer) {
 
         if (auto* play = PlayLayer::get();
             play && static_cast<GJBaseGameLayer*>(play) == this) {
-            if (solver.frozen() && !solver.isStepping())
+            if (solver.frozen() && !solver.isStepping()) {
+                // The pause overlay may not receive scheduled updates while
+                // the game is paused. Drive the solver from the game layer,
+                // but keep the normal simulation frozen.
+                solver.tick(play, 6.0);
                 return;
+            }
         }
 
         GJBaseGameLayer::update(dt);
