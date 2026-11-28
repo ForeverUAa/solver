@@ -124,6 +124,7 @@ public:
 private:
     struct Node {
         double score = 1e18;
+        int addedClicks = 0;
         std::vector<TimedAction> actions;
     };
 
