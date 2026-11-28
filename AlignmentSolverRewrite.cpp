@@ -832,6 +832,11 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                     }
                 }
 
+                std::sort(selected.begin(), selected.end(),
+                    [](Node const& a, Node const& b) {
+                        return a.score < b.score;
+                    });
+
                 log::info(
                     "[Align] Generation {} complete: generationBest={}, globalBest={}, "
                     "beam={}, elites={}, nodesGenerated={}, duplicates={}, acceptedMutations={}",
