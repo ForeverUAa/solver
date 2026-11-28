@@ -111,6 +111,7 @@ public:
 
     void startAutoPlay(PlayLayer* playLayer);
     void autoPlayInject(PlayLayer* playLayer);
+    void onGameUpdate();
 
     SolverStatus const& status() const { return m_status; }
     std::vector<TimedAction> const& solution() const { return m_solution; }
@@ -130,7 +131,7 @@ private:
                      bool& nextHeld, int& downCount);
 
     bool step(PlayLayer* playLayer, std::vector<bool> const& events);
-    bool advanceTo(PlayLayer* playLayer, int relativeProgress);
+    bool advanceTo(PlayLayer* playLayer, int relativeFrame);
     int rel(PlayLayer* playLayer) const;
     bool project(PlayLayer* playLayer, double& score);
     void finish(PlayLayer* playLayer, bool solved, std::string message);
@@ -148,6 +149,7 @@ private:
     size_t m_beamIndex = 0;
 
     int m_frame = 0;
+    int m_simulationFrame = 0;
     bool m_preparing = false;
     bool m_stepping = false;
     bool m_died = false;
