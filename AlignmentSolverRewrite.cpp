@@ -237,13 +237,14 @@ bool AlignmentSolver::step(PlayLayer* playLayer, std::vector<bool> const& events
     }
 }
 
-bool AlignmentSolver::advanceTo(PlayLayer* playLayer, int relativeProgress) {
+bool AlignmentSolver::advanceTo(PlayLayer* playLayer, int relativeProgress,
+                               bool replayMacroWindow) {
     static std::vector<bool> const noEvents;
 
     int limit = std::max(1, m_config.tps * 20);
 
     for (int i = 0; i < limit && rel(playLayer) < relativeProgress; ++i) {
-        if (!step(playLayer, noEvents))
+        if (!step(playLayer, noEvents, replayMacroWindow))
             return false;
     }
 
@@ -251,7 +252,7 @@ bool AlignmentSolver::advanceTo(PlayLayer* playLayer, int relativeProgress) {
 }
 
 bool AlignmentSolver::project(PlayLayer* playLayer, double& score) {
-    if (!advanceTo(playLayer, m_config.evalFrame))
+    if (!advanceTo(playLayer, m_config.evalFrame, true))
         return false;
 
     PlayerObject* player = playLayer->m_player1;
