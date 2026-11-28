@@ -319,7 +319,10 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_candidateActionIndex = 0;
     m_seenCandidates.clear();
     m_beamIndex = 0;
+    m_nextGeneratedPair = 1;
     m_frame = 0;
+    m_status.bestScore = 1e18;
+    m_status.generationBestScore = 1e18;
     m_simulationFrame = 0;
     m_preparing = true;
     m_tickLogged = false;
@@ -365,16 +368,10 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
     if (m_status.nodesGenerated >= m_config.maxNodes)
         return;
 
-    static constexpr int candidatesPerParent = 16;
+    static constexpr int candidatesPerParent = 24;
 
-    std::vector<double> weights(node.actions.size());
-
-    // Later macro inputs are more likely to be selected, but earlier ones
-    // remain reachable through the weighted random selection.
-    for (size_t i = 0; i < weights.size(); ++i)
-        weights[i] = static_cast<double>(i + 1);
-
-    std::discrete_distribution<size_t> pickInput(weights.begin(), weights.end());
+    int windowSpan = m_config.windowEnd - m_config.windowStart;
+    std::uniform_int_distribution<int> operationPick(0, 99);
     std::uniform_int_distribution<int> framePick(
         m_config.windowStart, m_config.windowEnd
     );
@@ -383,23 +380,20 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
         if (m_status.nodesGenerated >= m_config.maxNodes)
             return;
 
+        ++m_status.mutationsAttempted;
+
         Node candidate = node;
-        int changed = 0;
+        bool changed = false;
+        int operation = operationPick(m_rng);
 
-        // If the macro has no P1 inputs in the search window, seed the
-        // search with a newly generated click instead of aborting.
-        bool addClick = candidate.actions.empty() &&
-                        candidate.addedClicks < m_config.maxClicks;
-        if (!addClick) {
-            std::uniform_int_distribution<int> mutationPick(0, 3);
-            addClick = mutationPick(m_rng) == 0 &&
-                       candidate.addedClicks < m_config.maxClicks;
-        }
+        // Keep the search moving even when the macro has no editable inputs.
+        bool canAddClick = candidate.addedClicks < m_config.maxClicks &&
+                           windowSpan >= 1;
+        if (candidate.actions.empty())
+            operation = 0;
 
-        if (addClick) {
-            if (m_config.windowEnd - m_config.windowStart < 1)
-                continue;
-
+        // 30%: add a new press/release pair at independently selected frames.
+        if ((operation < 30 || candidate.actions.empty()) && canAddClick) {
             std::uniform_int_distribution<int> pressPick(
                 m_config.windowStart, m_config.windowEnd - 1
             );
@@ -410,51 +404,114 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
             );
             int releaseFrame = releasePick(m_rng);
 
-            candidate.actions.push_back({pressFrame, ActionType::Press});
-            candidate.actions.push_back({releaseFrame, ActionType::Release});
+            int pair = m_nextGeneratedPair++;
+            candidate.actions.push_back({
+                pressFrame, ActionType::Press, true, pair
+            });
+            candidate.actions.push_back({
+                releaseFrame, ActionType::Release, true, pair
+            });
             ++candidate.addedClicks;
-            changed = 2;
+            changed = true;
         }
-        else {
+        // 15%: remove one previously generated click pair so the search can
+        // back out of over-clicking instead of only accumulating inputs.
+        else if (operation < 45 && candidate.addedClicks > 0) {
+            std::vector<int> generatedPairs;
+            for (TimedAction const& action : candidate.actions) {
+                if (!action.generated || action.generatedPair <= 0)
+                    continue;
+
+                if (std::find(generatedPairs.begin(), generatedPairs.end(),
+                              action.generatedPair) == generatedPairs.end()) {
+                    generatedPairs.push_back(action.generatedPair);
+                }
+            }
+
+            if (!generatedPairs.empty()) {
+                std::uniform_int_distribution<size_t> pairPick(
+                    0, generatedPairs.size() - 1
+                );
+                int pair = generatedPairs[pairPick(m_rng)];
+
+                candidate.actions.erase(
+                    std::remove_if(
+                        candidate.actions.begin(),
+                        candidate.actions.end(),
+                        [pair](TimedAction const& action) {
+                            return action.generatedPair == pair;
+                        }
+                    ),
+                    candidate.actions.end()
+                );
+
+                --candidate.addedClicks;
+                changed = true;
+            }
+        }
+        // Remaining operations perturb existing events. Most changes are
+        // local, with occasional full-window jumps to escape local plateaus.
+        else if (!candidate.actions.empty()) {
             int maximumChanges = static_cast<int>(
                 std::min<size_t>(4, candidate.actions.size())
             );
-            if (maximumChanges == 0)
-                continue;
-
             std::uniform_int_distribution<int> changeCountPick(1, maximumChanges);
             int changeCount = changeCountPick(m_rng);
-
             std::vector<bool> selected(candidate.actions.size(), false);
 
-            for (int i = 0; i < changeCount * 8 && changed < changeCount; ++i) {
-                size_t index = pickInput(m_rng);
+            std::normal_distribution<double> localOffset(
+                0.0, std::max(1.0, static_cast<double>(windowSpan) * 0.12)
+            );
+
+            for (int i = 0; i < changeCount * 8 && changeCount > 0; ++i) {
+                std::uniform_int_distribution<size_t> indexPick(
+                    0, candidate.actions.size() - 1
+                );
+                size_t index = indexPick(m_rng);
 
                 if (selected[index])
                     continue;
-
                 selected[index] = true;
 
                 int oldFrame = candidate.actions[index].frame;
-                int newFrame = framePick(m_rng);
+                int newFrame = oldFrame;
 
-                if (m_config.windowStart == m_config.windowEnd)
-                    continue;
+                if (operation >= 85) {
+                    newFrame = framePick(m_rng);
+                }
+                else {
+                    int offset = static_cast<int>(std::round(localOffset(m_rng)));
+                    if (offset == 0)
+                        offset = (m_rng() & 1u) ? 1 : -1;
+                    newFrame = oldFrame + offset;
+                }
+
+                int lowerFrame = index > 0
+                    ? candidate.actions[index - 1].frame
+                    : m_config.windowStart;
+                int upperFrame = index + 1 < candidate.actions.size()
+                    ? candidate.actions[index + 1].frame
+                    : m_config.windowEnd;
+
+                newFrame = std::clamp(newFrame, lowerFrame, upperFrame);
 
                 if (newFrame == oldFrame) {
-                    if (oldFrame < m_config.windowEnd)
+                    if (oldFrame < upperFrame)
                         ++newFrame;
-                    else
+                    else if (oldFrame > lowerFrame)
                         --newFrame;
                 }
 
-                candidate.actions[index].frame = newFrame;
-                ++changed;
-            }
+                if (newFrame == oldFrame)
+                    continue;
 
-            if (changed == 0)
-                continue;
+                candidate.actions[index].frame = newFrame;
+                changed = true;
+            }
         }
+
+        if (!changed)
+            continue;
 
         std::stable_sort(candidate.actions.begin(), candidate.actions.end(),
             [](TimedAction const& a, TimedAction const& b) {
@@ -462,12 +519,14 @@ void AlignmentSolver::expand(PlayLayer* playLayer, Node const& node) {
             });
 
         std::string key = candidateKey(candidate);
-
-        if (!m_seenCandidates.insert(key).second)
+        if (!m_seenCandidates.insert(key).second) {
+            ++m_status.duplicateCandidates;
             continue;
+        }
 
         ++m_status.iterations;
         ++m_status.nodesGenerated;
+        ++m_status.mutationsAccepted;
         m_candidates.push_back(std::move(candidate));
     }
 }
@@ -554,13 +613,75 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                         return a.score < b.score;
                     });
 
-                if (m_next.size() > m_config.beamWidth)
-                    m_next.resize(m_config.beamWidth);
+                std::vector<Node> selected;
+                selected.reserve(m_config.beamWidth);
+                std::vector<bool> chosen(m_next.size(), false);
 
-                m_beam = std::move(m_next);
+                auto sufficientlyDifferent = [&](Node const& candidate) {
+                    for (Node const& kept : selected) {
+                        double distance = std::abs(
+                            static_cast<double>(candidate.actions.size()) -
+                            static_cast<double>(kept.actions.size())
+                        ) * 2.0;
+
+                        size_t shared = std::min(
+                            candidate.actions.size(), kept.actions.size()
+                        );
+
+                        for (size_t i = 0; i < shared; ++i) {
+                            if (candidate.actions[i].type != kept.actions[i].type) {
+                                distance += 2.0;
+                            }
+                            else {
+                                distance += std::min(
+                                    std::abs(candidate.actions[i].frame -
+                                             kept.actions[i].frame) / 4.0,
+                                    1.0
+                                );
+                            }
+                        }
+
+                        if (distance < 1.0)
+                            return false;
+                    }
+
+                    return true;
+                };
+
+                // First pass favors score while enforcing input-sequence diversity.
+                for (size_t i = 0; i < m_next.size() &&
+                     selected.size() < m_config.beamWidth; ++i) {
+                    if (sufficientlyDifferent(m_next[i])) {
+                        selected.push_back(std::move(m_next[i]));
+                        chosen[i] = true;
+                    }
+                }
+
+                // If the diversity threshold was too strict, fill remaining
+                // beam slots with the next-best candidates.
+                for (size_t i = 0; i < m_next.size() &&
+                     selected.size() < m_config.beamWidth; ++i) {
+                    if (!chosen[i])
+                        selected.push_back(std::move(m_next[i]));
+                }
+
+                log::info(
+                    "[Align] Generation {} complete: generationBest={}, globalBest={}, "
+                    "beam={}, nodesGenerated={}, duplicates={}, acceptedMutations={}",
+                    m_frame,
+                    m_status.generationBestScore,
+                    m_status.bestScore,
+                    selected.size(),
+                    m_status.nodesGenerated,
+                    m_status.duplicateCandidates,
+                    m_status.mutationsAccepted
+                );
+
+                m_beam = std::move(selected);
                 m_next.clear();
                 m_beamIndex = 0;
                 ++m_frame;
+                m_status.generationBestScore = 1e18;
 
                 if (m_status.nodesGenerated >= m_config.maxNodes) {
                     finish(playLayer, false, "Search node limit reached");
@@ -636,8 +757,41 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
             }
 
             ++m_status.survivingBranches;
-            if (m_candidate.score < m_status.bestScore)
+            m_status.generationBestScore = std::min(
+                m_status.generationBestScore, m_candidate.score
+            );
+
+            if (m_candidate.score < m_status.bestScore) {
                 m_status.bestScore = m_candidate.score;
+                m_status.bestGeneration = m_frame;
+                m_status.bestPositionValid = player != nullptr;
+
+                if (player) {
+                    m_status.bestX = player->getPositionX();
+                    m_status.bestY = player->getPositionY();
+                    m_status.bestRotation = player->getRotation();
+                    m_status.bestYVelocity = player->m_yVelocity;
+                }
+
+                std::ostringstream bestActions;
+                for (TimedAction const& action : m_candidate.actions) {
+                    bestActions << action.frame << ':'
+                                << actionName(action.type)
+                                << (action.generated ? "*" : "")
+                                << ' ';
+                }
+                m_status.bestCandidateActions = bestActions.str();
+                ++m_status.scoreImprovements;
+
+                log::info(
+                    "[Align] New best: score={} X={} Y={} generation={} actions={}",
+                    m_status.bestScore,
+                    m_status.bestX,
+                    m_status.bestY,
+                    m_status.bestGeneration,
+                    m_status.bestCandidateActions
+                );
+            }
 
             if (m_candidate.score <= 0.0) {
                 m_pending = m_candidate.actions;

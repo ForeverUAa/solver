@@ -45,6 +45,8 @@ char const* actionName(ActionType action);
 struct TimedAction {
     int frame = 0;
     ActionType type = ActionType::None;
+    bool generated = false;
+    int generatedPair = 0;
 };
 
 struct MacroInput {
@@ -78,7 +80,19 @@ struct SolverStatus {
     uint64_t iterations = 0;
     uint64_t nodesGenerated = 0;
     uint64_t survivingBranches = 0;
+    uint64_t duplicateCandidates = 0;
+    uint64_t mutationsAttempted = 0;
+    uint64_t mutationsAccepted = 0;
+    uint64_t scoreImprovements = 0;
     double bestScore = 1e18;
+    double generationBestScore = 1e18;
+    double bestX = 0.0;
+    double bestY = 0.0;
+    double bestRotation = 0.0;
+    double bestYVelocity = 0.0;
+    bool bestPositionValid = false;
+    int bestGeneration = 0;
+    std::string bestCandidateActions;
     double elapsedSeconds = 0.0;
     int currentFrame = 0;
     int progress = -1;
@@ -157,6 +171,7 @@ private:
     std::unordered_set<std::string> m_seenCandidates;
     std::mt19937 m_rng{std::random_device{}()};
     size_t m_beamIndex = 0;
+    int m_nextGeneratedPair = 1;
 
     int m_frame = 0;
     int m_simulationFrame = 0;

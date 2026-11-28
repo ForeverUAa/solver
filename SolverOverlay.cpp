@@ -803,6 +803,18 @@ void SolverOverlay::onDebug(CCObject*) {
     out << "nodesGenerated: " << status.nodesGenerated << "\n";
     out << "survivingBranches: " << status.survivingBranches << "\n";
     out << "bestScore: " << status.bestScore << "\n";
+    out << "generationBestScore: " << status.generationBestScore << "\n";
+    out << "bestGeneration: " << status.bestGeneration << "\n";
+    out << "bestPositionValid: " << status.bestPositionValid << "\n";
+    out << "bestX: " << status.bestX << "\n";
+    out << "bestY: " << status.bestY << "\n";
+    out << "bestRotation: " << status.bestRotation << "\n";
+    out << "bestYVelocity: " << status.bestYVelocity << "\n";
+    out << "bestCandidateActions: " << status.bestCandidateActions << "\n";
+    out << "duplicateCandidates: " << status.duplicateCandidates << "\n";
+    out << "mutationsAttempted: " << status.mutationsAttempted << "\n";
+    out << "mutationsAccepted: " << status.mutationsAccepted << "\n";
+    out << "scoreImprovements: " << status.scoreImprovements << "\n";
     out << "elapsedSeconds: " << status.elapsedSeconds << "\n";
     out << "currentFrame: " << status.currentFrame << "\n";
     out << "progress: " << status.progress << "\n";
