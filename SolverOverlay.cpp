@@ -626,6 +626,11 @@ void SolverOverlay::onExit() {
 }
 
 void SolverOverlay::onSolve(CCObject*) {
+    if (AlignmentSolver::get().status().running) {
+        m_status->setString("Solver is already running.");
+        return;
+    }
+
     log::info("[Align] onSolve callback entered");
     m_status->setString("Solve clicked — reading settings...");
     saveSettings();
