@@ -30,7 +30,9 @@ class $modify(AlignPlayLayer, PlayLayer) {
     // completion sequence or allow the search to jump to the end screen.
     void levelComplete() {
         auto& solver = align::AlignmentSolver::get();
-        if (solver.isStepping()) {
+        // Completion can be deferred until the update after the portal
+        // collision, so checking only isStepping() can miss it.
+        if (solver.frozen() && solver.status().running) {
             solver.markDead();
             log::debug("[Align] Candidate rejected: reached level end");
             return;
