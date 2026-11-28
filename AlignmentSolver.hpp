@@ -34,7 +34,8 @@ enum class ActionType : uint8_t {
     Release,
     Swift,
     Unswift,
-    Double
+    Double,
+    Replay
 };
 
 char const* actionName(ActionType action);
@@ -130,7 +131,8 @@ private:
     static bool plan(ActionType action, bool held, std::vector<bool>& events,
                      bool& nextHeld, int& downCount);
 
-    bool step(PlayLayer* playLayer, std::vector<bool> const& events);
+    bool step(PlayLayer* playLayer, std::vector<bool> const& events,
+              bool replayMacroButton = false);
     bool advanceTo(PlayLayer* playLayer, int relativeFrame);
     int rel(PlayLayer* playLayer) const;
     bool project(PlayLayer* playLayer, double& score);
