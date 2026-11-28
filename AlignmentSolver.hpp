@@ -5,6 +5,8 @@
 #include <chrono>
 #include <filesystem>
 #include <map>
+#include <random>
+#include <unordered_set>
 #include <string>
 #include <vector>
 
@@ -121,10 +123,7 @@ public:
 
 private:
     struct Node {
-        StateSnapshot snapshot;
-        bool held = false;
-        int clicks = 0;
-        double score = 0.0;
+        double score = std::numeric_limits<double>::infinity();
         std::vector<TimedAction> actions;
     };
 
@@ -139,6 +138,8 @@ private:
     bool project(PlayLayer* playLayer, double& score);
     void finish(PlayLayer* playLayer, bool solved, std::string message);
     void expand(PlayLayer* playLayer, Node const& node);
+    bool evaluateCandidate(PlayLayer* playLayer, Node& candidate);
+    std::string candidateKey(Node const& candidate) const;
     void buildPlayback();
 
     SolverConfig m_config;
@@ -149,6 +150,8 @@ private:
 
     std::vector<Node> m_beam;
     std::vector<Node> m_next;
+    std::unordered_set<std::string> m_seenCandidates;
+    std::mt19937 m_rng{std::random_device{}()};
     size_t m_beamIndex = 0;
 
     int m_frame = 0;
