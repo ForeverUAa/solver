@@ -1,6 +1,7 @@
 #include "GdrV1.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <cstring>
 #include <regex>
@@ -208,8 +209,8 @@ bool parseJsonBool(std::string const& object, char const* key, bool& out) {
 }
 
 bool parseJsonString(std::string const& object, char const* key, std::string& out) {
-    std::regex pattern(std::string("\"") + key + R"("\s*:\s*"((?:\\.|[^"\\])*)")",
-        std::regex::icase);
+    std::string patternText = "\"" + std::string(key) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"";
+    std::regex pattern(patternText, std::regex::icase);
     std::smatch match;
     if (!std::regex_search(object, match, pattern)) return false;
 
@@ -236,8 +237,13 @@ bool parseJsonString(std::string const& object, char const* key, std::string& ou
 
 bool readGdrV1Json(std::string const& json, GdrReplay& replay, std::string& error) {
     double number = 0.0;
-    if (parseJsonNumber(json, "framerate", number))
+    if (parseJsonNumber(json, "framerate", number)) {
+        if (!std::isfinite(number) || number <= 0.0) {
+            error = "GDR v1 JSON has an invalid framerate";
+            return false;
+        }
         replay.framerate = number;
+    }
     parseJsonString(json, "author", replay.author);
 
     std::regex inputsPattern(R"("inputs"\s*:\s*\[)", std::regex::icase);
@@ -270,15 +276,32 @@ bool readGdrV1Json(std::string const& json, GdrReplay& replay, std::string& erro
                 std::string item = json.substr(objectStart, pos - objectStart + 1);
                 GdrInput input;
                 double value = 0.0;
-                if (parseJsonNumber(item, "frame", value) && value >= 0.0 &&
-                    value <= 4294967295.0)
-                    input.frame = static_cast<std::uint32_t>(value);
-                if (parseJsonNumber(item, "btn", value) && value >= 0.0 && value <= 3.0)
-                    input.button = static_cast<std::uint8_t>(value);
+
+                if (!parseJsonNumber(item, "frame", value) ||
+                    !std::isfinite(value) || value < 0.0 ||
+                    value > 4294967295.0 || std::floor(value) != value) {
+                    error = "GDR v1 JSON contains an invalid input frame";
+                    return false;
+                }
+                input.frame = static_cast<std::uint32_t>(value);
+
+                if (!parseJsonNumber(item, "btn", value) ||
+                    !std::isfinite(value) || value < 0.0 || value > 3.0 ||
+                    std::floor(value) != value) {
+                    error = "GDR v1 JSON contains an invalid button index";
+                    return false;
+                }
+                input.button = static_cast<std::uint8_t>(value);
+
                 parseJsonBool(item, "2p", input.player2);
-                if (!parseJsonBool(item, "down", input.down) &&
-                    parseJsonNumber(item, "down", value))
-                    input.down = value != 0.0;
+                if (!parseJsonBool(item, "down", input.down)) {
+                    if (!parseJsonNumber(item, "down", value) ||
+                        (value != 0.0 && value != 1.0)) {
+                        error = "GDR v1 JSON contains an invalid button state";
+                        return false;
+                    }
+                    input.down = value == 1.0;
+                }
                 replay.inputs.push_back(input);
                 objectStart = std::string::npos;
             }
@@ -323,8 +346,13 @@ bool readGdrV1(std::vector<std::uint8_t> const& bytes, GdrReplay& replay,
     }
 
     if (auto framerate = findMember(root, "framerate");
-        framerate && framerate->type == Value::Type::Number)
+        framerate && framerate->type == Value::Type::Number) {
+        if (!std::isfinite(framerate->number) || framerate->number <= 0.0) {
+            error = "GDR v1 has an invalid framerate";
+            return false;
+        }
         replay.framerate = framerate->number;
+    }
 
     if (auto author = findMember(root, "author");
         author && author->type == Value::Type::String)
@@ -340,26 +368,43 @@ bool readGdrV1(std::vector<std::uint8_t> const& bytes, GdrReplay& replay,
         if (item.type != Value::Type::Object) continue;
 
         GdrInput input;
-        if (auto frame = findMember(item, "frame");
-            frame && frame->type == Value::Type::Number && frame->number >= 0.0 &&
-            frame->number <= 4294967295.0)
-            input.frame = static_cast<std::uint32_t>(frame->number);
+        auto frame = findMember(item, "frame");
+        auto button = findMember(item, "btn");
+        auto down = findMember(item, "down");
 
-        if (auto button = findMember(item, "btn");
-            button && button->type == Value::Type::Number && button->number >= 0.0 &&
-            button->number <= 3.0)
-            input.button = static_cast<std::uint8_t>(button->number);
-
-        if (auto player2 = findMember(item, "2p");
-            player2 && player2->type == Value::Type::Bool)
-            input.player2 = player2->boolean;
-
-        if (auto down = findMember(item, "down"); down) {
-            if (down->type == Value::Type::Bool)
-                input.down = down->boolean;
-            else if (down->type == Value::Type::Number)
-                input.down = down->number != 0.0;
+        if (!frame || frame->type != Value::Type::Number ||
+            !std::isfinite(frame->number) || frame->number < 0.0 ||
+            frame->number > 4294967295.0 || std::floor(frame->number) != frame->number) {
+            error = "GDR v1 contains an invalid input frame";
+            return false;
         }
+        input.frame = static_cast<std::uint32_t>(frame->number);
+
+        if (!button || button->type != Value::Type::Number ||
+            !std::isfinite(button->number) || button->number < 0.0 ||
+            button->number > 3.0 || std::floor(button->number) != button->number) {
+            error = "GDR v1 contains an invalid button index";
+            return false;
+        }
+        input.button = static_cast<std::uint8_t>(button->number);
+
+        if (auto player2 = findMember(item, "2p"); player2) {
+            if (player2->type != Value::Type::Bool) {
+                error = "GDR v1 contains invalid player metadata";
+                return false;
+            }
+            input.player2 = player2->boolean;
+        }
+
+        if (!down || (down->type != Value::Type::Bool &&
+                      down->type != Value::Type::Number) ||
+            (down->type == Value::Type::Number &&
+             down->number != 0.0 && down->number != 1.0)) {
+            error = "GDR v1 contains an invalid button state";
+            return false;
+        }
+        input.down = down->type == Value::Type::Bool
+            ? down->boolean : down->number == 1.0;
 
         replay.inputs.push_back(input);
     }

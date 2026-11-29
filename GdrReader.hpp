@@ -14,7 +14,7 @@ struct GdrInput {
 };
 
 struct GdrReplay {
-    double framerate = 0.0;
+    double framerate = 240.0;
     std::string author;
     std::string levelName;
     std::string botName;

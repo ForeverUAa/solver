@@ -2,6 +2,7 @@
 #include "GdrV1.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -128,6 +129,8 @@ private:
 } // namespace
 
 bool readGdr2File(std::string const& path, GdrReplay& replay, std::string& error) {
+    replay = GdrReplay{};
+
     std::ifstream file(path, std::ios::binary);
     if (!file) {
         error = "could not open file";
@@ -187,6 +190,11 @@ bool readGdr2File(std::string const& path, GdrReplay& replay, std::string& error
         return false;
     }
 
+    if (!std::isfinite(replay.framerate) || replay.framerate <= 0.0) {
+        error = "GDR2 recording TPS is invalid";
+        return false;
+    }
+
     if (!cursor.varint(extensionSize) || !cursor.skip(extensionSize) ||
         !cursor.varint(deathCount)) {
         error = "GDR2 extension/death section truncated";
@@ -225,13 +233,13 @@ bool readGdr2File(std::string const& path, GdrReplay& replay, std::string& error
             return false;
         }
 
-        std::uint64_t frame = previousFrame +
-            (platformer ? (packed >> 3) : (packed >> 1));
-        if (frame > std::numeric_limits<std::uint32_t>::max()) {
+        std::uint64_t delta = platformer ? (packed >> 3) : (packed >> 1);
+        if (delta > std::numeric_limits<std::uint32_t>::max() - previousFrame) {
             error = "GDR2 input frame exceeds the supported range";
             return false;
         }
 
+        std::uint64_t frame = previousFrame + delta;
         GdrInput input;
         input.frame = static_cast<std::uint32_t>(frame);
         input.button = platformer
