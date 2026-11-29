@@ -872,8 +872,10 @@ bool AlignmentSolver::expand(
             changed = true;
         }
 
-        if (!changed)
+        if (!changed) {
+            ++m_status.mutationsRejected;
             continue;
+        }
 
         std::stable_sort(candidate.actions.begin(), candidate.actions.end(),
             [](TimedAction const& a, TimedAction const& b) {
@@ -881,12 +883,15 @@ bool AlignmentSolver::expand(
             });
 
         // Reject impossible button-state transitions before simulating them.
-        if (!validCandidate(candidate))
+        if (!validCandidate(candidate)) {
+            ++m_status.mutationsRejected;
             continue;
+        }
 
         std::string key = candidateKey(candidate);
         if (!m_seenCandidates.insert(key).second) {
             ++m_status.duplicateCandidates;
+            ++m_status.mutationsRejected;
             continue;
         }
 
@@ -1173,15 +1178,18 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
 
                 log::info(
                     "[Align] Generation {} complete: generationBest={}, globalBest={}, "
-                    "beam={}, elites={}, nodesGenerated={}, duplicates={}, acceptedMutations={}",
+                    "beam={}, elites={}, nodesGenerated={}, attempted={}, accepted={}, "
+                    "rejected={}, duplicates={}",
                     m_frame,
                     m_status.generationBestScore,
                     m_status.bestScore,
                     selected.size(),
                     eliteCount,
                     m_status.nodesGenerated,
-                    m_status.duplicateCandidates,
-                    m_status.mutationsAccepted
+                    m_status.mutationsAttempted,
+                    m_status.mutationsAccepted,
+                    m_status.mutationsRejected,
+                    m_status.duplicateCandidates
                 );
 
                 m_beam = std::move(selected);
@@ -1268,6 +1276,7 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
             if (!step(playLayer, m_eventBuffer, false)) {
                 m_evaluating = false;
                 m_status.died = m_died;
+                ++m_status.mutationsRejected;
                 log::debug("[Align] Candidate replay failed at frame {}",
                     m_simulationFrame);
                 continue;
@@ -1287,6 +1296,7 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
             m_evaluating = false;
 
             if (!std::isfinite(m_candidate.score)) {
+                ++m_status.mutationsRejected;
                 log::debug("[Align] Candidate rejected: non-finite score");
                 continue;
             }
@@ -1369,10 +1379,10 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
 void AlignmentSolver::finish(PlayLayer* playLayer, bool solved, std::string message) {
     log::info(
         "[Align] Search finished: solved={}, reason={}, attempts={}/{}, "
-        "accepted={}, generated={}, evaluated={}, bestScore={}, generation={}",
+        "accepted={}, rejected={}, generated={}, evaluated={}, bestScore={}, generation={}",
         solved, message, m_status.mutationsAttempted, m_config.maxAttempts,
-        m_status.mutationsAccepted, m_status.nodesGenerated,
-        m_status.survivingBranches, m_status.bestScore, m_frame
+        m_status.mutationsAccepted, m_status.mutationsRejected,
+        m_status.nodesGenerated, m_status.survivingBranches, m_status.bestScore, m_frame
     );
     m_status.running = false;
     m_status.solved = solved;
