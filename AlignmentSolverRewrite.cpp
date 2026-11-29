@@ -629,8 +629,15 @@ bool AlignmentSolver::expand(
     // Only select mutations that are possible for this parent. In particular,
     // don't spend 35% of attempts trying to shift/change/remove pairs when the
     // candidate does not contain any generated pairs yet.
-    std::vector<int> operationKinds = {0, 3};
-    std::vector<double> operationWeights = {45.0, 10.0};
+    std::vector<int> operationKinds;
+    std::vector<double> operationWeights;
+
+    if (!node.actions.empty()) {
+        operationKinds.push_back(0);
+        operationWeights.push_back(45.0);
+        operationKinds.push_back(3);
+        operationWeights.push_back(10.0);
+    }
 
     if (!generatedPairs.empty()) {
         operationKinds.push_back(1);
@@ -645,6 +652,9 @@ bool AlignmentSolver::expand(
         operationKinds.push_back(4);
         operationWeights.push_back(7.0);
     }
+
+    if (operationKinds.empty())
+        return true;
 
     std::discrete_distribution<size_t> operationPick(
         operationWeights.begin(), operationWeights.end()
