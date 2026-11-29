@@ -71,6 +71,7 @@ protected:
         *m_macroLabel{};
 
     bool m_advancedOpen = false;
+    std::string m_lastSavedSettings;
     std::string m_statusOverride;
     float m_statusOverrideSeconds = 0.f;
 };
