@@ -576,12 +576,6 @@ bool AlignmentSolver::expand(
 
     static constexpr int candidatesPerParent = 32;
 
-    int windowSpan = m_config.windowEnd - m_config.windowStart;
-    std::uniform_int_distribution<int> operationPick(0, 99);
-    std::uniform_int_distribution<int> framePick(
-        m_config.windowStart, m_config.windowEnd
-    );
-
     // Collect generated pairs once. Their shared ID lets us refine both
     // edges together without breaking the press/release relationship.
     std::vector<int> generatedPairs;
@@ -597,6 +591,65 @@ bool AlignmentSolver::expand(
             generatedPairs.push_back(action.generatedPair);
     }
 
+    // Find gaps where a complete press/release pair can be inserted without
+    // changing the held state of any existing macro event.
+    auto findAddSlots = [&](Node const& source) {
+        std::vector<std::pair<size_t, std::pair<int, int>>> slots;
+        bool held = m_windowStartHeld;
+        int previousFrame = m_config.windowStart - 1;
+
+        for (size_t i = 0; i <= source.actions.size(); ++i) {
+            int nextFrame = i < source.actions.size()
+                ? source.actions[i].frame
+                : m_config.windowEnd + 1;
+            int firstFrame = std::max(
+                m_config.windowStart, previousFrame + 1
+            );
+            int lastFrame = std::min(
+                m_config.windowEnd, nextFrame - 1
+            );
+
+            if (!held && lastFrame - firstFrame >= 1)
+                slots.push_back({i, {firstFrame, lastFrame}});
+
+            if (i < source.actions.size()) {
+                TimedAction const& action = source.actions[i];
+                held = action.type == ActionType::Press;
+                previousFrame = action.frame;
+            }
+        }
+
+        return slots;
+    };
+
+    auto addSlots = findAddSlots(node);
+    bool canAddClick = node.addedClicks < m_config.maxClicks &&
+                       !addSlots.empty();
+
+    // Only select mutations that are possible for this parent. In particular,
+    // don't spend 35% of attempts trying to shift/change/remove pairs when the
+    // candidate does not contain any generated pairs yet.
+    std::vector<int> operationKinds = {0, 3};
+    std::vector<double> operationWeights = {45.0, 10.0};
+
+    if (!generatedPairs.empty()) {
+        operationKinds.push_back(1);
+        operationWeights.push_back(20.0);
+        operationKinds.push_back(2);
+        operationWeights.push_back(15.0);
+        operationKinds.push_back(5);
+        operationWeights.push_back(3.0);
+    }
+
+    if (canAddClick) {
+        operationKinds.push_back(4);
+        operationWeights.push_back(7.0);
+    }
+
+    std::discrete_distribution<size_t> operationPick(
+        operationWeights.begin(), operationWeights.end()
+    );
+
     for (; attempt < candidatesPerParent; ++attempt) {
         if (m_status.nodesGenerated >= m_config.maxNodes ||
             m_status.mutationsAttempted >= m_config.maxAttempts)
@@ -608,7 +661,7 @@ bool AlignmentSolver::expand(
 
         Node candidate = node;
         bool changed = false;
-        int operation = operationPick(m_rng);
+        int operation = operationKinds[operationPick(m_rng)];
 
         // Sweep the immediate +/-1-frame neighborhood of the first few
         // actions before falling back to stochastic mutations.
@@ -622,12 +675,9 @@ bool AlignmentSolver::expand(
         if (coordinateAttempt)
             operation = 0;
 
-        bool canAddClick = candidate.addedClicks < m_config.maxClicks &&
-                           windowSpan >= 1;
-
         // 45%: refine one existing event by a small number of frames.
         // This is the main exploitation path for already-promising candidates.
-        if (operation < 45 && !candidate.actions.empty()) {
+        if (operation == 0 && !candidate.actions.empty()) {
             std::uniform_int_distribution<size_t> indexPick(
                 0, candidate.actions.size() - 1
             );
@@ -702,7 +752,7 @@ bool AlignmentSolver::expand(
         }
         // 20%: shift a generated press/release pair together. This explores
         // nearby timings while preserving the duration of the click.
-        else if (operation < 65 && !generatedPairs.empty()) {
+        else if (operation == 1 && !generatedPairs.empty()) {
             std::uniform_int_distribution<size_t> pairPick(
                 0, generatedPairs.size() - 1
             );
@@ -775,7 +825,7 @@ bool AlignmentSolver::expand(
         }
         // 15%: change the duration of an existing generated click while
         // keeping its press strictly before its release.
-        else if (operation < 80 && !generatedPairs.empty()) {
+        else if (operation == 2 && !generatedPairs.empty()) {
             std::uniform_int_distribution<size_t> pairPick(
                 0, generatedPairs.size() - 1
             );
@@ -820,13 +870,15 @@ bool AlignmentSolver::expand(
                             minPress, candidate.actions[pressIndex - 1].frame + 1
                         );
                     }
-                    int nextPress = std::clamp(
-                        pressFrame + offset,
-                        minPress,
-                        releaseFrame - 1
-                    );
-                    changed = nextPress != pressFrame;
-                    candidate.actions[pressIndex].frame = nextPress;
+                    if (minPress < releaseFrame) {
+                        int nextPress = std::clamp(
+                            pressFrame + offset,
+                            minPress,
+                            releaseFrame - 1
+                        );
+                        changed = nextPress != pressFrame;
+                        candidate.actions[pressIndex].frame = nextPress;
+                    }
                 }
                 else {
                     int maxRelease = m_config.windowEnd;
@@ -836,18 +888,20 @@ bool AlignmentSolver::expand(
                             candidate.actions[releaseIndex + 1].frame - 1
                         );
                     }
-                    int nextRelease = std::clamp(
-                        releaseFrame + offset,
-                        pressFrame + 1,
-                        maxRelease
-                    );
-                    changed = nextRelease != releaseFrame;
-                    candidate.actions[releaseIndex].frame = nextRelease;
+                    if (maxRelease > pressFrame) {
+                        int nextRelease = std::clamp(
+                            releaseFrame + offset,
+                            pressFrame + 1,
+                            maxRelease
+                        );
+                        changed = nextRelease != releaseFrame;
+                        candidate.actions[releaseIndex].frame = nextRelease;
+                    }
                 }
             }
         }
         // 10%: larger timing jump for escaping a local optimum.
-        else if (operation < 90 && !candidate.actions.empty()) {
+        else if (operation == 3 && !candidate.actions.empty()) {
             std::uniform_int_distribution<size_t> indexPick(
                 0, candidate.actions.size() - 1
             );
@@ -906,30 +960,43 @@ bool AlignmentSolver::expand(
                 changed = true;
             }
         }
-        // 7%: introduce a new click pair to explore a different action pattern.
-        else if (operation < 97 && canAddClick) {
+        // Add a click pair only inside a gap where the button is currently
+        // released. This keeps the new press/release adjacent in the logical
+        // input sequence and avoids generating invalid held-state transitions.
+        else if (operation == 4 && canAddClick) {
+            std::uniform_int_distribution<size_t> slotPick(
+                0, addSlots.size() - 1
+            );
+            auto const& slot = addSlots[slotPick(m_rng)];
+            size_t insertIndex = slot.first;
+            int firstFrame = slot.second.first;
+            int lastFrame = slot.second.second;
+
             std::uniform_int_distribution<int> pressPick(
-                m_config.windowStart, m_config.windowEnd - 1
+                firstFrame, lastFrame - 1
             );
             int pressFrame = pressPick(m_rng);
 
             std::uniform_int_distribution<int> releasePick(
-                pressFrame + 1, m_config.windowEnd
+                pressFrame + 1, lastFrame
             );
             int releaseFrame = releasePick(m_rng);
 
             int pair = m_nextGeneratedPair++;
-            candidate.actions.push_back({
-                pressFrame, ActionType::Press, true, pair
-            });
-            candidate.actions.push_back({
-                releaseFrame, ActionType::Release, true, pair
-            });
+            candidate.actions.insert(
+                candidate.actions.begin() + static_cast<std::ptrdiff_t>(insertIndex),
+                {pressFrame, ActionType::Press, true, pair}
+            );
+            candidate.actions.insert(
+                candidate.actions.begin() + static_cast<std::ptrdiff_t>(insertIndex + 1),
+                {releaseFrame, ActionType::Release, true, pair}
+            );
             ++candidate.addedClicks;
             changed = true;
         }
-        // 3%: remove a generated pair so the search can simplify a candidate.
-        else if (!generatedPairs.empty() && candidate.addedClicks > 0) {
+        // Remove a generated pair so the search can simplify a candidate.
+        else if (operation == 5 && !generatedPairs.empty() &&
+                 candidate.addedClicks > 0) {
             std::uniform_int_distribution<size_t> pairPick(
                 0, generatedPairs.size() - 1
             );
