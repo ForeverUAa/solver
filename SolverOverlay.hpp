@@ -15,6 +15,7 @@ public:
     static SolverOverlay* create();
     static void toggle();
     static bool isOpen();
+    static void setSearchActive(bool active);
 
 protected:
     bool init() override;
