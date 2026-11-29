@@ -574,7 +574,7 @@ bool AlignmentSolver::expand(
         m_status.mutationsAttempted >= m_config.maxAttempts)
         return true;
 
-    static constexpr int candidatesPerParent = 24;
+    static constexpr int candidatesPerParent = 32;
 
     int windowSpan = m_config.windowEnd - m_config.windowStart;
     std::uniform_int_distribution<int> operationPick(0, 99);
@@ -612,8 +612,10 @@ bool AlignmentSolver::expand(
 
         // Sweep the immediate +/-1-frame neighborhood of the first few
         // actions before falling back to stochastic mutations.
+        // Sweep both directions across the first ten events before random
+        // mutations, so later GDR inputs are refined too.
         size_t coordinateAttempts = std::min<size_t>(
-            8, node.actions.size() * 2
+            20, node.actions.size() * 2
         );
         bool coordinateAttempt =
             static_cast<size_t>(attempt) < coordinateAttempts;
@@ -646,6 +648,19 @@ bool AlignmentSolver::expand(
 
             int lowerFrame = m_config.windowStart;
             int upperFrame = m_config.windowEnd;
+
+            // Do not move an event across its current neighbors. That changes
+            // the button-state sequence and wastes a mutation on invalid input.
+            if (index > 0) {
+                lowerFrame = std::max(
+                    lowerFrame, candidate.actions[index - 1].frame + 1
+                );
+            }
+            if (index + 1 < candidate.actions.size()) {
+                upperFrame = std::min(
+                    upperFrame, candidate.actions[index + 1].frame - 1
+                );
+            }
 
             TimedAction const& selectedAction = candidate.actions[index];
             if (selectedAction.generated && selectedAction.generatedPair > 0) {
@@ -720,6 +735,25 @@ bool AlignmentSolver::expand(
                 int minShift = m_config.windowStart - pressFrame;
                 int maxShift = m_config.windowEnd - releaseFrame;
 
+                auto constrainPairShift = [&](size_t index) {
+                    if (index > 0) {
+                        minShift = std::max(
+                            minShift,
+                            candidate.actions[index - 1].frame + 1 -
+                                candidate.actions[index].frame
+                        );
+                    }
+                    if (index + 1 < candidate.actions.size()) {
+                        maxShift = std::min(
+                            maxShift,
+                            candidate.actions[index + 1].frame - 1 -
+                                candidate.actions[index].frame
+                        );
+                    }
+                };
+                constrainPairShift(pressIndex);
+                constrainPairShift(releaseIndex);
+
                 if (minShift <= maxShift && minShift != maxShift) {
                     int mutationRadius = std::min(16, 3 + m_stagnantGenerations * 2);
                     std::uniform_int_distribution<int> shiftPick(
@@ -780,19 +814,32 @@ bool AlignmentSolver::expand(
                     offset = (m_rng() & 1u) ? 1 : -1;
 
                 if (m_rng() & 1u) {
+                    int minPress = m_config.windowStart;
+                    if (pressIndex > 0) {
+                        minPress = std::max(
+                            minPress, candidate.actions[pressIndex - 1].frame + 1
+                        );
+                    }
                     int nextPress = std::clamp(
                         pressFrame + offset,
-                        m_config.windowStart,
+                        minPress,
                         releaseFrame - 1
                     );
                     changed = nextPress != pressFrame;
                     candidate.actions[pressIndex].frame = nextPress;
                 }
                 else {
+                    int maxRelease = m_config.windowEnd;
+                    if (releaseIndex + 1 < candidate.actions.size()) {
+                        maxRelease = std::min(
+                            maxRelease,
+                            candidate.actions[releaseIndex + 1].frame - 1
+                        );
+                    }
                     int nextRelease = std::clamp(
                         releaseFrame + offset,
                         pressFrame + 1,
-                        m_config.windowEnd
+                        maxRelease
                     );
                     changed = nextRelease != releaseFrame;
                     candidate.actions[releaseIndex].frame = nextRelease;
@@ -808,6 +855,19 @@ bool AlignmentSolver::expand(
             int oldFrame = candidate.actions[index].frame;
             int lowerFrame = m_config.windowStart;
             int upperFrame = m_config.windowEnd;
+
+            // Do not move an event across its current neighbors. That changes
+            // the button-state sequence and wastes a mutation on invalid input.
+            if (index > 0) {
+                lowerFrame = std::max(
+                    lowerFrame, candidate.actions[index - 1].frame + 1
+                );
+            }
+            if (index + 1 < candidate.actions.size()) {
+                upperFrame = std::min(
+                    upperFrame, candidate.actions[index + 1].frame - 1
+                );
+            }
 
             TimedAction const& selectedAction = candidate.actions[index];
             if (selectedAction.generated && selectedAction.generatedPair > 0) {
