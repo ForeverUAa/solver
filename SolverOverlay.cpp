@@ -769,161 +769,198 @@ void SolverOverlay::onDebug(CCObject*) {
 
     auto config = readConfig();
     auto target = readTarget();
-
     auto& solver = AlignmentSolver::get();
     auto const& status = solver.status();
+    auto pl = PlayLayer::get();
 
     std::ostringstream out;
-
-    out << "=== ALIGNMENT SOLVER DEBUG ===\n\n";
-
-    out << "[RAW INPUTS]\n";
+    out << std::boolalpha << std::setprecision(12);
+    out << "=== ALIGNMENT SOLVER FULL DEBUG ===\\n";
+    out << "Build diagnostics generated from live in-memory state.\\n\\n";
 
     auto writeInput = [&](char const* name, TextInput* input) {
-        out << name << ": "
-            << (input ? input->getString() : "<null>")
-            << "\n";
+        out << name << ": " << (input ? input->getString() : "<null>") << "\\n";
     };
-
+    out << "[UI RAW INPUTS]\\n";
     writeInput("Window start", m_w0);
     writeInput("Window end", m_w1);
     writeInput("Evaluation frame", m_eval);
     writeInput("Maximum clicks", m_clicks);
     writeInput("Beam width", m_beam);
+    writeInput("Maximum attempts", m_attempts);
     writeInput("Capture tolerance", m_tol);
-
     for (int i = 0; i < 4; ++i) {
-        out << "\nRange " << i << " enabled: "
-            << m_rngEnable[i]->isToggled() << "\n";
-
-        writeInput("Minimum", m_rng[i][0]);
-        writeInput("Maximum", m_rng[i][1]);
+        out << "Range " << i << " enabled: " << m_rngEnable[i]->isToggled() << "\\n";
+        writeInput("  minimum", m_rng[i][0]);
+        writeInput("  maximum", m_rng[i][1]);
     }
 
-    out << "\n[TOGGLES]\n";
-    out << "Swift: " << m_swift->isToggled() << "\n";
-    out << "Unswift: " << m_unswift->isToggled() << "\n";
-    out << "Double: " << m_double->isToggled() << "\n";
-    out << "Exhaustive: " << m_exh->isToggled() << "\n";
-    out << "Player 2: " << m_p2->isToggled() << "\n";
-    out << "Advanced open: " << m_advancedOpen << "\n";
+    out << "\\n[UI TOGGLES]\\n"
+        << "Swift: " << m_swift->isToggled() << "\\n"
+        << "Unswift: " << m_unswift->isToggled() << "\\n"
+        << "Double: " << m_double->isToggled() << "\\n"
+        << "Exhaustive: " << m_exh->isToggled() << "\\n"
+        << "Player 2 target: " << m_p2->isToggled() << "\\n"
+        << "Advanced panel open: " << m_advancedOpen << "\\n";
 
-    out << "\n[PARSED CONFIG]\n";
-    out << "windowStart: " << config.windowStart << "\n";
-    out << "windowEnd: " << config.windowEnd << "\n";
-    out << "evalFrame: " << config.evalFrame << "\n";
-    out << "maxClicks: " << config.maxClicks << "\n";
-    out << "beamWidth: " << config.beamWidth << "\n";
-    out << "tps: " << config.tps << "\n";
-    out << "allowSwift: " << config.allowSwift << "\n";
-    out << "allowUnswift: " << config.allowUnswift << "\n";
-    out << "allowDouble: " << config.allowDouble << "\n";
-    out << "strategy: "
-        << (config.exhaustive ? "Exhaustive" : "Beam")
-        << "\n";
-
-    out << "\n[PARSED TARGET]\n";
+    out << "\\n[PARSED CONFIG]\\n"
+        << "windowStart: " << config.windowStart << "\\n"
+        << "windowEnd: " << config.windowEnd << "\\n"
+        << "evalFrame (UI): " << config.evalFrame << "\\n"
+        << "maxClicks: " << config.maxClicks << "\\n"
+        << "beamWidth: " << config.beamWidth << "\\n"
+        << "maxAttempts: " << config.maxAttempts << "\\n"
+        << "maxNodes: " << config.maxNodes << "\\n"
+        << "TPS: " << config.tps << "\\n"
+        << "randomSeed (configured): " << config.randomSeed << "\\n"
+        << "allowSwift: " << config.allowSwift << "\\n"
+        << "allowUnswift: " << config.allowUnswift << "\\n"
+        << "allowDouble: " << config.allowDouble << "\\n"
+        << "strategy: " << (config.exhaustive ? "Exhaustive" : "Beam") << "\\n";
 
     auto writeRange = [&](char const* name, Range const& r) {
-        out << name
-            << ": enabled=" << r.enabled
-            << ", lo=" << r.lo
-            << ", hi=" << r.hi << "\n";
+        out << name << ": enabled=" << r.enabled << ", lo=" << r.lo << ", hi=" << r.hi << "\\n";
     };
-
+    out << "\\n[PARSED TARGET]\\n";
     writeRange("X", target.x);
     writeRange("Y", target.y);
     writeRange("Rotation", target.rotation);
     writeRange("Y velocity", target.yVelocity);
+    out << "usePlayer2: " << target.usePlayer2 << "\\n";
 
-    out << "usePlayer2: " << target.usePlayer2 << "\n";
+    out << "\\n[VALIDATION]\\n"
+        << "Start >= 0: " << (config.windowStart >= 0) << "\\n"
+        << "End >= start: " << (config.windowEnd >= config.windowStart) << "\\n"
+        << "Eval > end: " << (config.evalFrame > config.windowEnd) << "\\n"
+        << "Clicks >= 0: " << (config.maxClicks >= 0) << "\\n"
+        << "Beam > 0: " << (config.beamWidth > 0) << "\\n"
+        << "Attempts > 0: " << (config.maxAttempts > 0) << "\\n"
+        << "TPS > 0: " << (config.tps > 0) << "\\n"
+        << "Has start snapshot: " << solver.hasStart() << "\\n"
+        << "Has macro: " << solver.hasMacro() << "\\n";
 
-    out << "\n[VALIDATION]\n";
-
-    out << "Start >= 0: " << (config.windowStart >= 0) << "\n";
-    out << "End >= start: " << (config.windowEnd >= config.windowStart) << "\n";
-    out << "Eval > end: " << (config.evalFrame > config.windowEnd) << "\n";
-    out << "Clicks >= 0: " << (config.maxClicks >= 0) << "\n";
-    out << "Beam > 0: " << (config.beamWidth > 0) << "\n";
-    out << "TPS > 0: " << (config.tps > 0) << "\n";
-
-    out << "\n[START STATE]\n";
-    out << "hasStart: " << solver.hasStart() << "\n";
-
-    out << "\n[SOLVER STATUS]\n";
-    out << "running: " << status.running << "\n";
-    out << "solved: " << status.solved << "\n";
-    out << "frozen: " << status.frozen << "\n";
-    out << "stepping: " << status.stepping << "\n";
-    out << "preparing: " << status.preparing << "\n";
-    out << "died: " << status.died << "\n";
-    out << "iterations: " << status.iterations << "\n";
-    out << "nodesGenerated: " << status.nodesGenerated << "\n";
-    out << "survivingBranches: " << status.survivingBranches << "\n";
-    out << "bestScore: " << status.bestScore << "\n";
-    out << "generationBestScore: " << status.generationBestScore << "\n";
-    out << "bestGeneration: " << status.bestGeneration << "\n";
-    out << "bestPositionValid: " << status.bestPositionValid << "\n";
-    out << "bestX: " << status.bestX << "\n";
-    out << "bestY: " << status.bestY << "\n";
-    out << "bestRotation: " << status.bestRotation << "\n";
-    out << "bestYVelocity: " << status.bestYVelocity << "\n";
-    out << "bestCandidateActions: " << status.bestCandidateActions << "\n";
-    out << "duplicateCandidates: " << status.duplicateCandidates << "\n";
-    out << "mutationsAttempted: " << status.mutationsAttempted << "\n";
-    out << "mutationsAccepted: " << status.mutationsAccepted << "\n";
-    out << "scoreImprovements: " << status.scoreImprovements << "\n";
-    out << "elapsedSeconds: " << status.elapsedSeconds << "\n";
-    out << "currentFrame: " << status.currentFrame << "\n";
-    out << "progress: " << status.progress << "\n";
-    out << "relativeProgress: " << status.relativeProgress << "\n";
-    out << "beamSize: " << status.beamSize << "\n";
-    out << "nextSize: " << status.nextSize << "\n";
-    out << "beamIndex: " << status.beamIndex << "\n";
-    out << "lastProgressBefore: " << status.lastProgressBefore << "\n";
-    out << "lastProgressAfter: " << status.lastProgressAfter << "\n";
-    out << "lastStepQueuedEvents: " << status.lastStepQueuedEvents << "\n";
-    out << "message: " << status.message << "\n";
-
-    out << "\n[GAME STATE]\n";
-
-    auto pl = PlayLayer::get();
-
-    out << "PlayLayer exists: " << (pl != nullptr) << "\n";
-
-    if (pl) {
-        out << "Player 1 exists: " << (pl->m_player1 != nullptr) << "\n";
-        out << "Player 2 exists: " << (pl->m_player2 != nullptr) << "\n";
-        out << "Progress: " << pl->m_gameState.m_currentProgress << "\n";
-        out << "Dual mode: " << pl->m_gameState.m_isDualMode << "\n";
-
-        if (pl->m_player1) {
-            out << "Player 1 heldP1: " << pl->m_player1->m_holdingButtons[1] << "\n";
-            out << "Player 1 onGround: " << pl->m_player1->m_isOnGround << "\n";
-            out << "Player 1 onSlope: " << pl->m_player1->m_isOnSlope << "\n";
-            out << "Player 1 dashing: " << pl->m_player1->m_isDashing << "\n";
-            out << "Player 1 ship: " << pl->m_player1->m_isShip << "\n";
-            out << "Player 1 ball: " << pl->m_player1->m_isBall << "\n";
-            out << "Player 1 swing: " << pl->m_player1->m_isSwing << "\n";
-            out << "Player 1 X: " << pl->m_player1->getPositionX() << "\n";
-            out << "Player 1 Y: " << pl->m_player1->getPositionY() << "\n";
-            out << "Player 1 rotation: " << pl->m_player1->getRotation() << "\n";
-            out << "Player 1 Y velocity: " << pl->m_player1->m_yVelocity << "\n";
+    auto const& macro = solver.macroInputs();
+    out << "\\n[MACRO]\\n"
+        << "Path: " << solver.macroPath().string() << "\\n"
+        << "Recording TPS: " << solver.macroTps() << "\\n"
+        << "Input count: " << macro.size() << "\\n";
+    if (!macro.empty()) {
+        int firstFrame = std::numeric_limits<int>::max();
+        int lastFrame = std::numeric_limits<int>::min();
+        size_t p1 = 0, p2 = 0, button1 = 0, downs = 0, ups = 0;
+        for (auto const& input : macro) {
+            firstFrame = std::min(firstFrame, input.frame);
+            lastFrame = std::max(lastFrame, input.frame);
+            input.player2 ? ++p2 : ++p1;
+            if (input.button == 1) ++button1;
+            input.down ? ++downs : ++ups;
         }
-
-        if (pl->m_player2) {
-            out << "Player 2 X: " << pl->m_player2->getPositionX() << "\n";
-            out << "Player 2 Y: " << pl->m_player2->getPositionY() << "\n";
-            out << "Player 2 rotation: " << pl->m_player2->getRotation() << "\n";
-            out << "Player 2 Y velocity: " << pl->m_player2->m_yVelocity << "\n";
+        out << "First frame: " << firstFrame << "\\n"
+            << "Last frame: " << lastFrame << "\\n"
+            << "Player 1 inputs: " << p1 << "\\n"
+            << "Player 2 inputs: " << p2 << "\\n"
+            << "Button 1 inputs: " << button1 << "\\n"
+            << "Press events: " << downs << "\\n"
+            << "Release events: " << ups << "\\n"
+            << "All events (frame, button, player2, down):\\n";
+        for (size_t i = 0; i < macro.size(); ++i) {
+            auto const& input = macro[i];
+            out << "  [" << i << "] " << input.frame << ", "
+                << input.button << ", " << input.player2 << ", " << input.down << "\\n";
         }
     }
 
-    out << "\n=== END DEBUG ===\n";
+    out << "\\n[SOLVER STATUS]\\n"
+        << "message: " << status.message << "\\n"
+        << "running: " << status.running << "\\n"
+        << "solved: " << status.solved << "\\n"
+        << "frozen: " << status.frozen << "\\n"
+        << "stepping: " << status.stepping << "\\n"
+        << "preparing: " << status.preparing << "\\n"
+        << "died: " << status.died << "\\n"
+        << "deathReason: " << status.deathReason << "\\n"
+        << "deathSimulationFrame: " << status.deathFrame << "\\n"
+        << "deathGameProgress: " << status.deathProgress << "\\n"
+        << "iterations: " << status.iterations << "\\n"
+        << "nodesGenerated: " << status.nodesGenerated << "\\n"
+        << "survivingBranches: " << status.survivingBranches << "\\n"
+        << "duplicateCandidates: " << status.duplicateCandidates << "\\n"
+        << "mutationsAttempted: " << status.mutationsAttempted << "\\n"
+        << "mutationsAccepted: " << status.mutationsAccepted << "\\n"
+        << "mutationsRejected: " << status.mutationsRejected << "\\n"
+        << "scoreImprovements: " << status.scoreImprovements << "\\n"
+        << "randomSeedUsed: " << status.randomSeed << "\\n"
+        << "stagnantGenerations: " << status.stagnantGenerations << "\\n"
+        << "bestScore: " << status.bestScore << "\\n"
+        << "generationBestScore: " << status.generationBestScore << "\\n"
+        << "bestGeneration: " << status.bestGeneration << "\\n"
+        << "bestPositionValid: " << status.bestPositionValid << "\\n"
+        << "bestX: " << status.bestX << "\\n"
+        << "bestY: " << status.bestY << "\\n"
+        << "bestRotation: " << status.bestRotation << "\\n"
+        << "bestYVelocity: " << status.bestYVelocity << "\\n"
+        << "bestCandidateActions: " << status.bestCandidateActions << "\\n"
+        << "elapsedSeconds: " << status.elapsedSeconds << "\\n"
+        << "generationCounter (NOT simulation frame): " << status.currentFrame << "\\n"
+        << "gameProgress: " << status.progress << "\\n"
+        << "simulationFrame: " << status.relativeProgress << "\\n"
+        << "beamSize: " << status.beamSize << "\\n"
+        << "nextSize: " << status.nextSize << "\\n"
+        << "beamIndex: " << status.beamIndex << "\\n"
+        << "lastProgressBefore: " << status.lastProgressBefore << "\\n"
+        << "lastProgressAfter: " << status.lastProgressAfter << "\\n"
+        << "lastStepQueuedEvents: " << status.lastStepQueuedEvents << "\\n";
+
+    out << "\\n[GAME / LIVE PLAYER STATE]\\n"
+        << "PlayLayer exists: " << (pl != nullptr) << "\\n";
+    auto writePlayer = [&](char const* name, PlayerObject* p) {
+        out << name << " exists: " << (p != nullptr) << "\\n";
+        if (!p) return;
+        out << "  position: (" << p->getPositionX() << ", " << p->getPositionY() << ")\\n"
+            << "  rotation: " << p->getRotation() << "\\n"
+            << "  yVelocity: " << p->m_yVelocity << "\\n"
+            << "  xVelocity(platformer): " << p->m_platformerXVelocity << "\\n"
+            << "  playerSpeed: " << p->m_playerSpeed << "\\n"
+            << "  gravity: " << p->m_gravity << "\\n"
+            << "  gravityMod: " << p->m_gravityMod << "\\n"
+            << "  upsideDown: " << p->m_isUpsideDown << "\\n"
+            << "  onGround: " << p->m_isOnGround << "\\n"
+            << "  holdingButton1: " << p->m_holdingButtons[1] << "\\n"
+            << "  onSlope: " << p->m_isOnSlope << "\\n"
+            << "  wasOnSlope: " << p->m_wasOnSlope << "\\n"
+            << "  slopeVelocity: " << p->m_slopeVelocity << "\\n"
+            << "  dashing: " << p->m_isDashing << "\\n"
+            << "  ship: " << p->m_isShip << "\\n"
+            << "  bird: " << p->m_isBird << "\\n"
+            << "  ball: " << p->m_isBall << "\\n"
+            << "  dart: " << p->m_isDart << "\\n"
+            << "  robot: " << p->m_isRobot << "\\n"
+            << "  spider: " << p->m_isSpider << "\\n"
+            << "  swing: " << p->m_isSwing << "\\n"
+            << "  goingLeft: " << p->m_isGoingLeft << "\\n"
+            << "  sideways: " << p->m_isSideways << "\\n"
+            << "  fallSpeed: " << p->m_fallSpeed << "\\n"
+            << "  reverseSpeed: " << p->m_maybeReverseSpeed << "\\n"
+            << "  reverseRelated: " << p->m_reverseRelated << "\\n";
+    };
+    if (pl) {
+        out << "Game progress: " << pl->m_gameState.m_currentProgress << "\\n"
+            << "Dual mode: " << pl->m_gameState.m_isDualMode << "\\n"
+            << "Random seed: " << pl->m_randomSeed << "\\n"
+            << "Replay random seed: " << pl->m_replayRandSeed << "\\n";
+        writePlayer("Player 1", pl->m_player1);
+        writePlayer("Player 2", pl->m_player2);
+    }
+
+    out << "\\n[NOTES]\\n"
+        << "generationCounter is a search generation, not a simulation frame.\\n"
+        << "simulationFrame is the number of successful simulated updates since the captured start.\\n"
+        << "deathSimulationFrame is captured at the first death notification.\\n"
+        << "The live game state above may differ from the last candidate because the solver restores checkpoints between candidates.\\n"
+        << "\\n=== END DEBUG ===\\n";
 
     geode::utils::clipboard::write(out.str());
-
-    m_status->setString("Debug information copied to clipboard.");
+    m_status->setString("Full debug report copied to clipboard.");
 }
 
 void SolverOverlay::onPlay(CCObject*) {
