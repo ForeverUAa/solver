@@ -15,6 +15,7 @@ public:
     static SolverOverlay* create();
     static void toggle();
     static bool isOpen();
+    static void setSearchActive(bool active);
 
 protected:
     bool init() override;
@@ -48,6 +49,7 @@ protected:
         *m_eval{},
         *m_clicks{},
         *m_beam{},
+        *m_attempts{},
         *m_tol{};
 
     geode::TextInput* m_rng[4][2]{};

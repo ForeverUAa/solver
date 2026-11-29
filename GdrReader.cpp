@@ -2,6 +2,7 @@
 #include "GdrV1.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -186,6 +187,11 @@ bool readGdr2File(std::string const& path, GdrReplay& replay, std::string& error
 
     if (version != 2) {
         error = "unsupported GDR version " + std::to_string(version);
+        return false;
+    }
+
+    if (!std::isfinite(replay.framerate) || replay.framerate <= 0.0) {
+        error = "GDR2 recording TPS is invalid";
         return false;
     }
 

@@ -77,6 +77,14 @@ bool SolverOverlay::isOpen() {
     return g_overlay != nullptr;
 }
 
+void SolverOverlay::setSearchActive(bool active) {
+    // The overlay is a scene sibling above gameplay. Making its own
+    // background opaque hides the level while leaving all child controls
+    // rendered and interactive.
+    if (g_overlay)
+        g_overlay->setOpacity(active ? 255 : 190);
+}
+
 void SolverOverlay::toggle() {
     if (g_overlay) {
         g_overlay->onClose(nullptr);
@@ -281,6 +289,8 @@ bool SolverOverlay::init() {
 
             if (m_beam)
                 m_beam->setVisible(m_advancedOpen);
+            if (m_attempts)
+                m_attempts->setVisible(m_advancedOpen);
         }
     );
 
@@ -308,6 +318,10 @@ bool SolverOverlay::init() {
 
     m_beam = input(cx - 145, cy - 190, 80, "64", CommonFilter::Int);
     m_beam->setVisible(false);
+
+    advancedLabel("Max attempts", cx + 5, cy - 190);
+    m_attempts = input(cx + 105, cy - 190, 85, "1000", CommonFilter::Int);
+    m_attempts->setVisible(false);
 
     m_swift = makeToggle(m_advancedItems, cx - 220, cy - 225, true);
     advancedLabel("Swift", cx - 205, cy - 225);
@@ -406,6 +420,7 @@ void SolverOverlay::saveSettings() {
     saveInput("ui-eval-frame", m_eval);
     saveInput("ui-max-clicks", m_clicks);
     saveInput("ui-beam-width", m_beam);
+    saveInput("ui-max-attempts", m_attempts);
     saveInput("ui-capture-tolerance", m_tol);
 
     char const* rangeKeys[4][2] = {
@@ -450,6 +465,7 @@ void SolverOverlay::loadSettings() {
     loadInput("ui-eval-frame", m_eval, "60");
     loadInput("ui-max-clicks", m_clicks, "2");
     loadInput("ui-beam-width", m_beam, "64");
+    loadInput("ui-max-attempts", m_attempts, "1000");
     loadInput("ui-capture-tolerance", m_tol, "0.01");
 
     char const* rangeKeys[4][2] = {
@@ -483,6 +499,7 @@ void SolverOverlay::loadSettings() {
 
     m_advancedItems->setVisible(m_advancedOpen);
     m_beam->setVisible(m_advancedOpen);
+    m_attempts->setVisible(m_advancedOpen);
 }
 
 // Configuration
@@ -498,6 +515,7 @@ SolverConfig SolverOverlay::readConfig() const {
 
     c.maxClicks = (int)num(m_clicks, 2);
     c.beamWidth = (size_t)std::max(1.0, num(m_beam, 64));
+    c.maxAttempts = (size_t)std::max(1.0, num(m_attempts, 1000));
 
     c.tps = (int)Mod::get()->getSettingValue<int64_t>("tps");
 
@@ -626,6 +644,11 @@ void SolverOverlay::onExit() {
 }
 
 void SolverOverlay::onSolve(CCObject*) {
+    if (AlignmentSolver::get().status().running) {
+        m_status->setString("Solver is already running.");
+        return;
+    }
+
     log::info("[Align] onSolve callback entered");
     m_status->setString("Solve clicked — reading settings...");
     saveSettings();
@@ -643,7 +666,7 @@ void SolverOverlay::onSolve(CCObject*) {
     if ((filled(m_w0) && !validNum(m_w0)) ||
         (filled(m_w1) && !validNum(m_w1)) ||
         (filled(m_eval) && !validNum(m_eval)) ||
-        !validNum(m_clicks) || !validNum(m_beam)) {
+        !validNum(m_clicks) || !validNum(m_beam) || !validNum(m_attempts)) {
         m_status->setString("Invalid search settings.");
         return;
     }
@@ -798,6 +821,18 @@ void SolverOverlay::onDebug(CCObject*) {
     out << "nodesGenerated: " << status.nodesGenerated << "\n";
     out << "survivingBranches: " << status.survivingBranches << "\n";
     out << "bestScore: " << status.bestScore << "\n";
+    out << "generationBestScore: " << status.generationBestScore << "\n";
+    out << "bestGeneration: " << status.bestGeneration << "\n";
+    out << "bestPositionValid: " << status.bestPositionValid << "\n";
+    out << "bestX: " << status.bestX << "\n";
+    out << "bestY: " << status.bestY << "\n";
+    out << "bestRotation: " << status.bestRotation << "\n";
+    out << "bestYVelocity: " << status.bestYVelocity << "\n";
+    out << "bestCandidateActions: " << status.bestCandidateActions << "\n";
+    out << "duplicateCandidates: " << status.duplicateCandidates << "\n";
+    out << "mutationsAttempted: " << status.mutationsAttempted << "\n";
+    out << "mutationsAccepted: " << status.mutationsAccepted << "\n";
+    out << "scoreImprovements: " << status.scoreImprovements << "\n";
     out << "elapsedSeconds: " << status.elapsedSeconds << "\n";
     out << "currentFrame: " << status.currentFrame << "\n";
     out << "progress: " << status.progress << "\n";
@@ -878,8 +913,6 @@ void SolverOverlay::onClose(CCObject*) {
 void SolverOverlay::update(float dt) {
     auto& solver = AlignmentSolver::get();
 
-    solver.tick(PlayLayer::get(), 6.0);
-
     auto const& status = solver.status();
 
     if (m_statusOverrideSeconds > 0.f) {
@@ -891,9 +924,10 @@ void SolverOverlay::update(float dt) {
 
     m_status->setString(
         fmt::format(
-            "{} | Attempts: {} | Best: {:.4f} | {:.1f}s",
+            "{} | Attempts: {} | Accepted: {} | Best: {:.4f} | {:.1f}s",
             status.message,
-            status.iterations,
+            status.mutationsAttempted,
+            status.mutationsAccepted,
             status.bestScore > 1e17 ? 0.0 : status.bestScore,
             status.elapsedSeconds
         ).c_str()

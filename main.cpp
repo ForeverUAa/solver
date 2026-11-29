@@ -1,4 +1,5 @@
 #include <Geode/Geode.hpp>
+#include <chrono>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -23,6 +24,21 @@ class $modify(AlignPlayLayer, PlayLayer) {
         }
 
         PlayLayer::destroyPlayer(player, object);
+    }
+
+    // A candidate that reaches the level end is invalid. Do not run the
+    // completion sequence or allow the search to jump to the end screen.
+    void levelComplete() {
+        auto& solver = align::AlignmentSolver::get();
+        // Completion can be deferred until the update after the portal
+        // collision, so checking only isStepping() can miss it.
+        if (solver.frozen() && solver.status().running) {
+            solver.markDead();
+            log::debug("[Align] Candidate rejected: reached level end");
+            return;
+        }
+
+        PlayLayer::levelComplete();
     }
 
     // Close the overlay before the level and its objects are destroyed.
@@ -73,8 +89,12 @@ class $modify(AlignGJBGL, GJBaseGameLayer) {
 
         if (auto* play = PlayLayer::get();
             play && static_cast<GJBaseGameLayer*>(play) == this) {
-            if (solver.frozen() && !solver.isStepping())
+            if (solver.frozen() && !solver.isStepping()) {
+                // Keep solver work bounded so the overlay and OS message pump
+                // remain responsive while candidate replay runs on the game thread.
+                solver.tick(play, 6.0);
                 return;
+            }
         }
 
         GJBaseGameLayer::update(dt);
