@@ -1,5 +1,6 @@
 #include "AlignmentSolver.hpp"
 #include "GdrReader.hpp"
+#include "SolverOverlay.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -436,6 +437,7 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_tickLogged = false;
     m_autoPlay = false;
     m_frozen = true;
+    SolverOverlay::setSearchActive(true);
     playLayer->setVisible(false);
 
     if (auto* scene = CCDirector::get()->getRunningScene()) {
@@ -1396,6 +1398,7 @@ void AlignmentSolver::finish(PlayLayer* playLayer, bool solved, std::string mess
     m_status.solved = solved;
     m_status.preparing = false;
     m_status.message = std::move(message);
+    SolverOverlay::setSearchActive(false);
 
     if (solved) {
         m_solution = m_pending;
@@ -1521,6 +1524,7 @@ void AlignmentSolver::onGameUpdate() {
 }
 
 void AlignmentSolver::clear() {
+    SolverOverlay::setSearchActive(false);
     m_autoPlay = false;
     m_preparing = false;
     m_tickLogged = false;
