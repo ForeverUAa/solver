@@ -108,6 +108,9 @@ struct SolverStatus {
     int lastProgressBefore = -1;
     int lastProgressAfter = -1;
     int lastStepQueuedEvents = 0;
+    int deathFrame = -1;
+    int deathProgress = -1;
+    std::string deathReason;
     std::string message;
 };
 
@@ -129,7 +132,18 @@ public:
     bool frozen() const { return m_frozen; }
     bool isStepping() const { return m_stepping; }
     bool hasStart() const { return m_start.valid(); }
-    void markDead() { m_died = true; m_status.died = true; }
+    void markDead(std::string reason = "unknown") {
+        if (!m_died) {
+            m_status.deathFrame = m_simulationFrame;
+            m_status.deathProgress = m_status.progress;
+            m_status.deathReason = std::move(reason);
+        }
+        m_died = true;
+        m_status.died = true;
+    }
+    std::vector<MacroInput> const& macroInputs() const { return m_macro; }
+    double macroTps() const { return m_macroTps; }
+    std::filesystem::path const& macroPath() const { return m_macroPath; }
 
     void startAutoPlay(PlayLayer* playLayer);
     void autoPlayInject(PlayLayer* playLayer);
