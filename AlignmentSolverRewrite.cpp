@@ -418,7 +418,8 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
             m_blackout->setContentSize(size);
             m_blackout->setAnchorPoint({0.f, 0.f});
             m_blackout->setPosition({0.f, 0.f});
-            scene->addChild(m_blackout, std::numeric_limits<int>::max());
+            // Keep the solver controls (added at z=10000) above the blackout.
+            scene->addChild(m_blackout, 9999);
         }
     }
     m_status.running = true;
