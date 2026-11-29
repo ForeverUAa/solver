@@ -281,6 +281,8 @@ bool SolverOverlay::init() {
 
             if (m_beam)
                 m_beam->setVisible(m_advancedOpen);
+            if (m_attempts)
+                m_attempts->setVisible(m_advancedOpen);
         }
     );
 
@@ -308,6 +310,10 @@ bool SolverOverlay::init() {
 
     m_beam = input(cx - 145, cy - 190, 80, "64", CommonFilter::Int);
     m_beam->setVisible(false);
+
+    advancedLabel("Max attempts", cx + 5, cy - 190);
+    m_attempts = input(cx + 105, cy - 190, 85, "1000", CommonFilter::Int);
+    m_attempts->setVisible(false);
 
     m_swift = makeToggle(m_advancedItems, cx - 220, cy - 225, true);
     advancedLabel("Swift", cx - 205, cy - 225);
@@ -406,6 +412,7 @@ void SolverOverlay::saveSettings() {
     saveInput("ui-eval-frame", m_eval);
     saveInput("ui-max-clicks", m_clicks);
     saveInput("ui-beam-width", m_beam);
+    saveInput("ui-max-attempts", m_attempts);
     saveInput("ui-capture-tolerance", m_tol);
 
     char const* rangeKeys[4][2] = {
@@ -450,6 +457,7 @@ void SolverOverlay::loadSettings() {
     loadInput("ui-eval-frame", m_eval, "60");
     loadInput("ui-max-clicks", m_clicks, "2");
     loadInput("ui-beam-width", m_beam, "64");
+    loadInput("ui-max-attempts", m_attempts, "1000");
     loadInput("ui-capture-tolerance", m_tol, "0.01");
 
     char const* rangeKeys[4][2] = {
@@ -483,6 +491,7 @@ void SolverOverlay::loadSettings() {
 
     m_advancedItems->setVisible(m_advancedOpen);
     m_beam->setVisible(m_advancedOpen);
+    m_attempts->setVisible(m_advancedOpen);
 }
 
 // Configuration
@@ -498,6 +507,7 @@ SolverConfig SolverOverlay::readConfig() const {
 
     c.maxClicks = (int)num(m_clicks, 2);
     c.beamWidth = (size_t)std::max(1.0, num(m_beam, 64));
+    c.maxAttempts = (size_t)std::max(1.0, num(m_attempts, 1000));
 
     c.tps = (int)Mod::get()->getSettingValue<int64_t>("tps");
 
@@ -648,7 +658,7 @@ void SolverOverlay::onSolve(CCObject*) {
     if ((filled(m_w0) && !validNum(m_w0)) ||
         (filled(m_w1) && !validNum(m_w1)) ||
         (filled(m_eval) && !validNum(m_eval)) ||
-        !validNum(m_clicks) || !validNum(m_beam)) {
+        !validNum(m_clicks) || !validNum(m_beam) || !validNum(m_attempts)) {
         m_status->setString("Invalid search settings.");
         return;
     }
@@ -906,9 +916,10 @@ void SolverOverlay::update(float dt) {
 
     m_status->setString(
         fmt::format(
-            "{} | Attempts: {} | Best: {:.4f} | {:.1f}s",
+            "{} | Attempts: {} | Accepted: {} | Best: {:.4f} | {:.1f}s",
             status.message,
-            status.iterations,
+            status.mutationsAttempted,
+            status.mutationsAccepted,
             status.bestScore > 1e17 ? 0.0 : status.bestScore,
             status.elapsedSeconds
         ).c_str()
