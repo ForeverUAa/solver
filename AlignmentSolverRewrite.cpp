@@ -318,6 +318,32 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_config = config;
     m_target = target;
 
+    if (!std::isfinite(m_macroTps) || m_macroTps <= 0.0) {
+        m_status.message = "Macro has an invalid TPS value";
+        return false;
+    }
+
+    // Macro frame numbers are expressed at the recording TPS. Convert them
+    // once into the simulation timeline before applying search-window frames.
+    if (std::abs(m_macroTps - static_cast<double>(m_config.tps)) > 1e-6) {
+        for (MacroInput& input : m_macro) {
+            long double converted = std::round(
+                static_cast<long double>(input.frame) * m_config.tps / m_macroTps
+            );
+            if (!std::isfinite(static_cast<double>(converted)) ||
+                converted < 0.0L ||
+                converted > static_cast<long double>(std::numeric_limits<int>::max())) {
+                m_status.message = "Macro frame exceeds the simulation timeline";
+                return false;
+            }
+            input.frame = static_cast<int>(converted);
+        }
+
+        log::info("[Align] Rescaled macro timeline: {:.3f} TPS -> {} TPS",
+            m_macroTps, m_config.tps);
+        m_macroTps = static_cast<double>(m_config.tps);
+    }
+
     std::stable_sort(m_macro.begin(), m_macro.end(),
         [](MacroInput const& a, MacroInput const& b) {
             return a.frame < b.frame;
@@ -916,8 +942,13 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
             });
 
         if (!validCandidate(root)) {
+            log::warn(
+                "[Align] Root macro candidate rejected: invalid press/release sequence "
+                "({} search-button events in frames {}..{})",
+                root.actions.size(), m_config.windowStart, m_config.windowEnd
+            );
             finish(playLayer, false, "Macro has an invalid press/release sequence");
-            break;
+            return;
         }
 
         m_seenCandidates.insert(candidateKey(root));
@@ -925,8 +956,12 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
         ++m_status.iterations;
         m_candidates.push_back(std::move(root));
 
-        log::info("[Align] Queued root candidate; evalFrame={}",
-            m_config.evalFrame);
+        log::info(
+            "[Align] Queued root candidate: actions={}, evalFrame={}, TPS={}, "
+            "maxClicks={}, beamWidth={}, maxNodes={}",
+            m_candidates.back().actions.size(), m_config.evalFrame, m_config.tps,
+            m_config.maxClicks, m_config.beamWidth, m_config.maxNodes
+        );
 
         m_preparing = false;
         m_status.preparing = false;
@@ -1162,12 +1197,20 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                 continue;
             }
             else {
+                log::warn(
+                    "[Align] Search exhausted: generation={}, attemptedMutations={}, "
+                    "acceptedMutations={}, generatedNodes={}, survivingBranches={}, "
+                    "beam={}, bestScore={}",
+                    m_frame, m_status.mutationsAttempted,
+                    m_status.mutationsAccepted, m_status.nodesGenerated,
+                    m_status.survivingBranches, m_beam.size(), m_status.bestScore
+                );
                 finish(
                     playLayer,
                     false,
                     m_status.nodesGenerated >= m_config.maxNodes
                         ? "Search node limit reached"
-                        : "No new candidates could be generated"
+                        : "No valid new candidates remain"
                 );
                 break;
             }
@@ -1502,6 +1545,7 @@ std::string AlignmentSolver::macroText() const {
 
 bool AlignmentSolver::loadMacroText(std::string const& text) {
     m_macro.clear();
+    m_macroTps = 240.0;
 
     std::istringstream input(text);
     std::string line;
@@ -1668,8 +1712,16 @@ bool AlignmentSolver::loadMacro(std::filesystem::path const& path) {
         m_status.message = "GDR macro loaded (" +
             std::to_string(m_macro.size()) + " inputs)";
 
+        if (!std::isfinite(replay.framerate) || replay.framerate <= 0.0) {
+            m_macro.clear();
+            m_status.message = "GDR import failed: invalid macro TPS";
+            log::warn("[Align] GDR import rejected: invalid TPS {}", replay.framerate);
+            return false;
+        }
+        m_macroTps = replay.framerate;
+
         log::info("[Align] Loaded GDR macro: {} inputs, {:.1f} TPS",
-            m_macro.size(), replay.framerate);
+            m_macro.size(), m_macroTps);
 
         return true;
     }
