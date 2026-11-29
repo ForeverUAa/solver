@@ -190,6 +190,50 @@ bool AlignmentSolver::step(PlayLayer* playLayer, std::vector<bool> const& events
     try {
         int relativeBefore = rel(playLayer);
 
+        auto traceFrame = [](int frame) {
+            switch (frame) {
+                case 0: case 1: case 2:
+                case 190: case 191: case 192:
+                case 341: case 342: case 343:
+                case 473: case 474: case 475:
+                case 749: case 750: case 751:
+                case 1001:
+                    return true;
+                default:
+                    return false;
+            }
+        };
+
+        auto logPlayerState = [&](char const* phase, int frame) {
+            if (!m_traceFirstCandidate || !traceFrame(frame))
+                return;
+
+            PlayerObject* player = playLayer->m_player1;
+            if (!player) {
+                log::info("[Align][Trace] frame={} {} P1=null progress={}",
+                    frame, phase, playLayer->m_gameState.m_currentProgress);
+                return;
+            }
+
+            log::info(
+                "[Align][Trace] frame={} {} progress={} x={:.6f} y={:.6f} "
+                "rot={:.6f} vy={:.6f} speed={:.6f} gravity={:.6f} "
+                "gravityMod={:.6f} ground={} upsideDown={} mode(ship={},bird={},"
+                "ball={},dart={},robot={},spider={},swing={}) dual={}",
+                frame, phase, playLayer->m_gameState.m_currentProgress,
+                player->getPositionX(), player->getPositionY(),
+                player->getRotation(), player->m_yVelocity,
+                player->m_playerSpeed, player->m_gravity,
+                player->m_gravityMod, player->m_isOnGround,
+                player->m_isUpsideDown, player->m_isShip, player->m_isBird,
+                player->m_isBall, player->m_isDart, player->m_isRobot,
+                player->m_isSpider, player->m_isSwing,
+                playLayer->m_gameState.m_isDualMode
+            );
+        };
+
+        logPlayerState("before", relativeBefore);
+
         int queuedEvents = 0;
 
         if (relativeBefore >= 0 &&
@@ -225,6 +269,8 @@ bool AlignmentSolver::step(PlayLayer* playLayer, std::vector<bool> const& events
 
         float dt = 1.0f / static_cast<float>(m_config.tps);
         playLayer->update(dt);
+
+        logPlayerState("after", relativeBefore);
 
         int after = static_cast<int>(playLayer->m_gameState.m_currentProgress);
 
@@ -445,6 +491,8 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     m_stagnantGenerations = 0;
     m_status.stagnantGenerations = 0;
     m_frame = 0;
+    m_traceCaptured = false;
+    m_traceFirstCandidate = false;
     m_status.bestScore = 1e18;
     m_status.generationBestScore = 1e18;
     m_simulationFrame = 0;
@@ -1152,6 +1200,34 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                 m_simulationFrame = 0;
                 m_candidateActionIndex = 0;
                 m_died = false;
+                m_traceFirstCandidate = !m_traceCaptured;
+                m_traceCaptured = true;
+
+                if (m_traceFirstCandidate) {
+                    PlayerObject* player = playLayer->m_player1;
+                    if (player) {
+                        log::info(
+                            "[Align][Trace] restored-start progress={} x={:.6f} "
+                            "y={:.6f} rot={:.6f} vy={:.6f} speed={:.6f} "
+                            "gravity={:.6f} gravityMod={:.6f} ground={} "
+                            "dual={} simFrame={}",
+                            playLayer->m_gameState.m_currentProgress,
+                            player->getPositionX(), player->getPositionY(),
+                            player->getRotation(), player->m_yVelocity,
+                            player->m_playerSpeed, player->m_gravity,
+                            player->m_gravityMod, player->m_isOnGround,
+                            playLayer->m_gameState.m_isDualMode,
+                            m_simulationFrame
+                        );
+                    }
+                    log::info(
+                        "[Align][Trace] first candidate actions={} evalFrame={} "
+                        "window={}..{} tps={}",
+                        m_candidate.actions.size(), m_config.evalFrame,
+                        m_config.windowStart, m_config.windowEnd, m_config.tps
+                    );
+                }
+
                 m_evaluating = true;
                 m_status.message = "Simulating candidate";
             }
@@ -1437,6 +1513,7 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
 
             if (!step(playLayer, m_eventBuffer, false)) {
                 m_evaluating = false;
+                m_traceFirstCandidate = false;
                 m_status.died = m_died;
                 ++m_status.mutationsRejected;
                 log::debug("[Align] Candidate replay failed at frame {}",
@@ -1456,6 +1533,21 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
 
             m_candidate.score = m_target.score(player);
             m_evaluating = false;
+            m_traceFirstCandidate = false;
+
+            if (m_status.survivingBranches == 0) {
+                log::info(
+                    "[Align][Trace] first candidate final score={} x={:.6f} "
+                    "y={:.6f} rot={:.6f} vy={:.6f} progress={} simFrame={}",
+                    m_candidate.score,
+                    player ? player->getPositionX() : 0.0,
+                    player ? player->getPositionY() : 0.0,
+                    player ? player->getRotation() : 0.0,
+                    player ? player->m_yVelocity : 0.0,
+                    playLayer->m_gameState.m_currentProgress,
+                    m_simulationFrame
+                );
+            }
 
             if (!std::isfinite(m_candidate.score)) {
                 ++m_status.mutationsRejected;
