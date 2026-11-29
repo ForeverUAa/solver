@@ -64,6 +64,7 @@ struct SolverConfig {
     int tps = 240;
     size_t beamWidth = 64;
     size_t maxNodes = 20000;
+    size_t maxAttempts = 1000;
     bool allowSwift = true;
     bool allowUnswift = true;
     bool allowDouble = false;
