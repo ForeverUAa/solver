@@ -212,6 +212,8 @@ private:
     bool m_tickLogged = false;
     bool m_stepping = false;
     bool m_died = false;
+    bool m_traceCaptured = false;
+    bool m_traceFirstCandidate = false;
     bool m_frozen = false;
     bool m_autoPlay = false;
     bool m_windowStartHeld = false;
