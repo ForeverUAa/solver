@@ -652,8 +652,10 @@ bool AlignmentSolver::expand(
                 }
             }
 
-            if (lowerFrame > upperFrame)
+            if (lowerFrame > upperFrame) {
+                ++m_status.mutationsRejected;
                 continue;
+            }
 
             int newFrame = std::clamp(
                 oldFrame + offset,
@@ -700,8 +702,10 @@ bool AlignmentSolver::expand(
                 int pressFrame = candidate.actions[pressIndex].frame;
                 int releaseFrame = candidate.actions[releaseIndex].frame;
 
-                if (pressFrame >= releaseFrame)
+                if (pressFrame >= releaseFrame) {
+                    ++m_status.mutationsRejected;
                     continue;
+                }
 
                 int minShift = m_config.windowStart - pressFrame;
                 int maxShift = m_config.windowEnd - releaseFrame;
@@ -752,8 +756,10 @@ bool AlignmentSolver::expand(
                 int pressFrame = candidate.actions[pressIndex].frame;
                 int releaseFrame = candidate.actions[releaseIndex].frame;
 
-                if (pressFrame >= releaseFrame)
+                if (pressFrame >= releaseFrame) {
+                    ++m_status.mutationsRejected;
                     continue;
+                }
 
                 int durationRadius = std::min(8, 2 + m_stagnantGenerations / 2);
                 std::uniform_int_distribution<int> durationOffset(
@@ -808,8 +814,10 @@ bool AlignmentSolver::expand(
                 }
             }
 
-            if (lowerFrame > upperFrame)
+            if (lowerFrame > upperFrame) {
+                ++m_status.mutationsRejected;
                 continue;
+            }
 
             std::uniform_int_distribution<int> largeFramePick(
                 lowerFrame, upperFrame
