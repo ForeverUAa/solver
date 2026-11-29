@@ -132,11 +132,11 @@ public:
     bool frozen() const { return m_frozen; }
     bool isStepping() const { return m_stepping; }
     bool hasStart() const { return m_start.valid(); }
-    void markDead(std::string reason = "unknown") {
+    void markDead(char const* reason = "unknown", int gameProgress = -1) {
         if (!m_died) {
             m_status.deathFrame = m_simulationFrame;
-            m_status.deathProgress = m_status.progress;
-            m_status.deathReason = std::move(reason);
+            m_status.deathProgress = gameProgress >= 0 ? gameProgress : m_status.progress;
+            m_status.deathReason = reason ? reason : "unknown";
         }
         m_died = true;
         m_status.died = true;
