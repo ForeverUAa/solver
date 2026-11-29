@@ -1327,10 +1327,14 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                 ++m_status.scoreImprovements;
 
                 log::info(
-                    "[Align] New best: score={} X={} Y={} generation={} actions={}",
+                    "[Align] New best: score={} targetMatch={} X={} Y={} rotation={} "
+                    "YVelocity={} generation={} actions={}",
                     m_status.bestScore,
+                    m_status.bestScore == 0.0,
                     m_status.bestX,
                     m_status.bestY,
+                    m_status.bestRotation,
+                    m_status.bestYVelocity,
                     m_status.bestGeneration,
                     m_status.bestCandidateActions
                 );
@@ -1681,6 +1685,7 @@ bool AlignmentSolver::loadMacroText(std::string const& text) {
 
 bool AlignmentSolver::loadMacro(std::filesystem::path const& path) {
     m_macro.clear();
+    m_macroTps = 240.0;
     m_macroPath = path;
 
     std::ifstream file(path, std::ios::binary);
