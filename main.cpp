@@ -90,9 +90,9 @@ class $modify(AlignGJBGL, GJBaseGameLayer) {
         if (auto* play = PlayLayer::get();
             play && static_cast<GJBaseGameLayer*>(play) == this) {
             if (solver.frozen() && !solver.isStepping()) {
-                // Run solver work on every game update. The black overlay hides
-                // the level, so spend a larger per-update budget on candidate replay.
-                solver.tick(play, 24.0);
+                // Keep solver work bounded so the overlay and OS message pump
+                // remain responsive while candidate replay runs on the game thread.
+                solver.tick(play, 6.0);
                 return;
             }
         }
