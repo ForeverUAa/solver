@@ -304,7 +304,8 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
 
     if (config.windowStart < 0 || config.windowEnd < config.windowStart ||
         config.evalFrame <= config.windowEnd || config.maxClicks < 0 ||
-        config.tps <= 0 || config.beamWidth == 0 || config.maxNodes == 0) {
+        config.tps <= 0 || config.beamWidth == 0 || config.maxNodes == 0 ||
+        config.maxAttempts == 0) {
         m_status.message = "Invalid solver configuration";
         return false;
     }
@@ -559,7 +560,8 @@ bool AlignmentSolver::expand(
     int& attempt,
     std::chrono::steady_clock::time_point deadline
 ) {
-    if (m_status.nodesGenerated >= m_config.maxNodes)
+    if (m_status.nodesGenerated >= m_config.maxNodes ||
+        m_status.mutationsAttempted >= m_config.maxAttempts)
         return true;
 
     static constexpr int candidatesPerParent = 24;
@@ -586,7 +588,8 @@ bool AlignmentSolver::expand(
     }
 
     for (; attempt < candidatesPerParent; ++attempt) {
-        if (m_status.nodesGenerated >= m_config.maxNodes)
+        if (m_status.nodesGenerated >= m_config.maxNodes ||
+            m_status.mutationsAttempted >= m_config.maxAttempts)
             return true;
         if (std::chrono::steady_clock::now() >= deadline)
             return false;
@@ -1196,22 +1199,42 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
                     "Mutating macro inputs, generation " + std::to_string(m_frame);
                 continue;
             }
-            else {
+            else if (!m_beam.empty() &&
+                     m_status.mutationsAttempted < m_config.maxAttempts &&
+                     m_status.nodesGenerated < m_config.maxNodes) {
+                // A mutation pass can legitimately produce no valid child.
+                // Keep the best beam and run another stochastic pass rather
+                // than terminating hundreds of attempts before the budget.
+                ++m_frame;
+                m_beamIndex = 0;
+                m_status.generationBestScore = 1e18;
+                m_status.message = "Retrying mutation pass, generation " +
+                    std::to_string(m_frame);
                 log::warn(
-                    "[Align] Search exhausted: generation={}, attemptedMutations={}, "
-                    "acceptedMutations={}, generatedNodes={}, survivingBranches={}, "
-                    "beam={}, bestScore={}",
-                    m_frame, m_status.mutationsAttempted,
-                    m_status.mutationsAccepted, m_status.nodesGenerated,
-                    m_status.survivingBranches, m_beam.size(), m_status.bestScore
+                    "[Align] Generation produced no children; retrying retained beam "
+                    "(generation={}, attempts={}/{}, beam={}, bestScore={})",
+                    m_frame, m_status.mutationsAttempted, m_config.maxAttempts,
+                    m_beam.size(), m_status.bestScore
                 );
-                finish(
-                    playLayer,
-                    false,
-                    m_status.nodesGenerated >= m_config.maxNodes
-                        ? "Search node limit reached"
-                        : "No valid new candidates remain"
+                continue;
+            }
+            else {
+                std::string reason =
+                    m_status.mutationsAttempted >= m_config.maxAttempts
+                        ? "Mutation attempt limit reached"
+                        : m_status.nodesGenerated >= m_config.maxNodes
+                            ? "Search node limit reached"
+                            : "No valid new candidates remain";
+                log::warn(
+                    "[Align] Search terminated: reason={}, generation={}, "
+                    "attemptedMutations={}/{}, acceptedMutations={}, generatedNodes={}, "
+                    "survivingBranches={}, beam={}, bestScore={}",
+                    reason, m_frame, m_status.mutationsAttempted,
+                    m_config.maxAttempts, m_status.mutationsAccepted,
+                    m_status.nodesGenerated, m_status.survivingBranches,
+                    m_beam.size(), m_status.bestScore
                 );
+                finish(playLayer, false, reason);
                 break;
             }
         }
@@ -1340,6 +1363,13 @@ void AlignmentSolver::tick(PlayLayer* playLayer, double budgetMilliseconds) {
 
 
 void AlignmentSolver::finish(PlayLayer* playLayer, bool solved, std::string message) {
+    log::info(
+        "[Align] Search finished: solved={}, reason={}, attempts={}/{}, "
+        "accepted={}, generated={}, evaluated={}, bestScore={}, generation={}",
+        solved, message, m_status.mutationsAttempted, m_config.maxAttempts,
+        m_status.mutationsAccepted, m_status.nodesGenerated,
+        m_status.survivingBranches, m_status.bestScore, m_frame
+    );
     m_status.running = false;
     m_status.solved = solved;
     m_status.preparing = false;
