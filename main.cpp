@@ -19,7 +19,7 @@ class $modify(AlignPlayLayer, PlayLayer) {
 
         if (solver.isStepping()) {
             log::debug("[Align] Step death at progress {}", m_gameState.m_currentProgress);
-            solver.markDead("player destroyed during candidate simulation");
+            solver.markDead("player destroyed during candidate simulation", m_gameState.m_currentProgress);
             return;
         }
 
@@ -33,7 +33,7 @@ class $modify(AlignPlayLayer, PlayLayer) {
         // Completion can be deferred until the update after the portal
         // collision, so checking only isStepping() can miss it.
         if (solver.frozen() && solver.status().running) {
-            solver.markDead("candidate reached level end");
+            solver.markDead("candidate reached level end", m_gameState.m_currentProgress);
             log::debug("[Align] Candidate rejected: reached level end");
             return;
         }
