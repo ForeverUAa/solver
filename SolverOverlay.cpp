@@ -77,6 +77,14 @@ bool SolverOverlay::isOpen() {
     return g_overlay != nullptr;
 }
 
+void SolverOverlay::setSearchActive(bool active) {
+    // The overlay is a scene sibling above gameplay. Making its own
+    // background opaque hides the level while leaving all child controls
+    // rendered and interactive.
+    if (g_overlay)
+        g_overlay->setOpacity(active ? 255 : 190);
+}
+
 void SolverOverlay::toggle() {
     if (g_overlay) {
         g_overlay->onClose(nullptr);
