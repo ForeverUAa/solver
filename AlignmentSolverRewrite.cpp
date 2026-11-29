@@ -328,7 +328,12 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
     // Macro frame numbers are expressed at the recording TPS. Convert them
     // once into the simulation timeline before applying search-window frames.
     if (std::abs(m_macroTps - static_cast<double>(m_config.tps)) > 1e-6) {
-        for (MacroInput& input : m_macro) {
+        std::vector<int> convertedFrames;
+        convertedFrames.reserve(m_macro.size());
+
+        // Validate the entire conversion before mutating the stored macro.
+        // A rejected configuration must not leave half the inputs rescaled.
+        for (MacroInput const& input : m_macro) {
             long double converted = std::round(
                 static_cast<long double>(input.frame) * m_config.tps / m_macroTps
             );
@@ -338,8 +343,11 @@ bool AlignmentSolver::begin(PlayLayer* playLayer,
                 m_status.message = "Macro frame exceeds the simulation timeline";
                 return false;
             }
-            input.frame = static_cast<int>(converted);
+            convertedFrames.push_back(static_cast<int>(converted));
         }
+
+        for (size_t i = 0; i < m_macro.size(); ++i)
+            m_macro[i].frame = convertedFrames[i];
 
         log::info("[Align] Rescaled macro timeline: {:.3f} TPS -> {} TPS",
             m_macroTps, m_config.tps);
