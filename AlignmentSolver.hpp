@@ -170,6 +170,7 @@ private:
     Target m_target;
     StateSnapshot m_start;
     std::vector<MacroInput> m_macro;
+    double m_macroTps = 240.0;
     std::vector<std::vector<MacroInput>> m_macroByFrame;
     std::filesystem::path m_macroPath;
 
