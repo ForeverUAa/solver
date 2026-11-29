@@ -240,6 +240,13 @@ bool AlignmentSolver::step(PlayLayer* playLayer, std::vector<bool> const& events
         return true;
     }
     catch (...) {
+        if (!m_died) {
+            m_status.deathFrame = m_simulationFrame;
+            m_status.deathProgress = playLayer
+                ? static_cast<int>(playLayer->m_gameState.m_currentProgress)
+                : m_status.progress;
+            m_status.deathReason = "exception thrown during PlayLayer::update";
+        }
         m_died = true;
         m_status.died = true;
         return false;
