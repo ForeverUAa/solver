@@ -85,6 +85,7 @@ struct SolverStatus {
     uint64_t duplicateCandidates = 0;
     uint64_t mutationsAttempted = 0;
     uint64_t mutationsAccepted = 0;
+    uint64_t mutationsRejected = 0;
     uint64_t scoreImprovements = 0;
     uint32_t randomSeed = 0;
     int stagnantGenerations = 0;
