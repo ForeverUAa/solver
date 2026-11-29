@@ -5,6 +5,8 @@
 #include <cmath>
 #include <fstream>
 #include <filesystem>
+#include <iomanip>
+#include <limits>
 
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/async.hpp>
