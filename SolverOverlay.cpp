@@ -408,6 +408,42 @@ bool SolverOverlay::init() {
 // Saving and loading
 
 void SolverOverlay::saveSettings() {
+    // TextInput has no convenient shared change callback here, so compare a
+    // compact snapshot each update and write only when a value actually changes.
+    std::ostringstream signature;
+    auto appendInput = [&signature](TextInput* input) {
+        std::string value = input ? input->getString() : std::string{};
+        signature << value.size() << ':' << value << ';';
+    };
+    auto appendToggle = [&signature](CCMenuItemToggler* toggle) {
+        signature << (toggle && toggle->isToggled() ? '1' : '0') << ';';
+    };
+
+    appendInput(m_w0);
+    appendInput(m_w1);
+    appendInput(m_eval);
+    appendInput(m_clicks);
+    appendInput(m_beam);
+    appendInput(m_attempts);
+    appendInput(m_tol);
+
+    for (int i = 0; i < 4; ++i) {
+        appendInput(m_rng[i][0]);
+        appendInput(m_rng[i][1]);
+        appendToggle(m_rngEnable[i]);
+    }
+
+    appendToggle(m_swift);
+    appendToggle(m_unswift);
+    appendToggle(m_double);
+    appendToggle(m_exh);
+    appendToggle(m_p2);
+    signature << (m_advancedOpen ? '1' : '0');
+
+    std::string currentSignature = signature.str();
+    if (currentSignature == m_lastSavedSettings)
+        return;
+
     auto mod = Mod::get();
 
     auto saveInput = [mod](char const* key, TextInput* input) {
@@ -446,6 +482,8 @@ void SolverOverlay::saveSettings() {
     mod->setSavedValue<bool>("ui-exhaustive", m_exh->isToggled());
     mod->setSavedValue<bool>("ui-player-two", m_p2->isToggled());
     mod->setSavedValue<bool>("ui-advanced-open", m_advancedOpen);
+
+    m_lastSavedSettings = std::move(currentSignature);
 }
 
 void SolverOverlay::loadSettings() {
@@ -631,6 +669,8 @@ void SolverOverlay::closeForLevelExit() {
 }
 
 void SolverOverlay::onExit() {
+    saveSettings();
+
     if (g_overlay == this) {
         g_overlay = nullptr;
 
@@ -911,6 +951,10 @@ void SolverOverlay::onClose(CCObject*) {
 // Update
 
 void SolverOverlay::update(float dt) {
+    // Persist every configuration edit automatically. saveSettings() skips
+    // the actual writes unless an input or toggle changed.
+    saveSettings();
+
     auto& solver = AlignmentSolver::get();
 
     auto const& status = solver.status();
